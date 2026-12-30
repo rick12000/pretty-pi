@@ -62,7 +62,7 @@ export function PetToggleButton({
 
       {open && (
         <div
-          className="absolute right-0 bottom-full mb-2 z-50 w-52 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] p-2 text-xs"
+          className="absolute right-0 bottom-full mb-2 z-50 w-40 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] p-2 text-xs"
           style={{ boxShadow: "var(--shadow-popover)" }}
         >
           <div className="flex items-center justify-between px-1.5 pb-2 mb-2 border-b border-[var(--border-subtle)]">
@@ -85,7 +85,7 @@ export function PetToggleButton({
             </button>
           </div>
 
-          <div className="grid grid-cols-3 gap-1.5">
+          <div className="grid grid-cols-2 gap-1.5">
             {PET_VARIANTS.map((id) => {
               const meta = PET_METADATA[id];
               const selected = enabled && variant === id;

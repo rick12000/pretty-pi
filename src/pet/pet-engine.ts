@@ -1,47 +1,41 @@
 import {
-  IDLE_SEQUENCE,
   PET_ATLAS_COLS,
   PET_ATLAS_ROWS,
   PET_CELL_SIZE,
+  PET_DEEP_SLEEP_AFTER_REPS,
   PET_FADE_MS,
   PET_FOOT_OFFSET,
   PET_METADATA,
-  PET_SLEEP_TIMEOUT_MS,
-  READING_SEQUENCE,
+  PET_NAP_DURATION_MS,
+  PET_PACE_MAX_RATIO,
+  PET_PACE_MIN_RATIO,
   SLEEP_DURATIONS,
   type PetMeta,
   type PetVariant,
 } from "./pet-config";
 
-type PetState = "idle" | "walk" | "sleep" | "surprised" | "reading" | "cute";
+type PetState = "walk" | "cute" | "jump" | "sleep" | "surprised" | "reading";
 
 const ROW_IDLE = 0;
 const ROW_WALK = 1;
 const ROW_SLEEP = 2;
-const ROW_READING = 3;
-const ROW_CUTE = 4;
-
 const WALK_FRAMES = 12;
-const WALK_CYCLES_PER_PATROL = 3;
+const WALK_CYCLES_PER_PATROL = 2;
 
-const SURPRISE_STEPS: ReadonlyArray<{
-  frame: number;
-  ms: number;
-  lift: number;
-  squash?: string;
-}> = [
-  { frame: 0, ms: 65, lift: 0.04, squash: "scaleY(0.86) scaleX(1.1)" },
-  { frame: 4, ms: 130, lift: -0.38 },
-  { frame: 4, ms: 115, lift: -0.24 },
-  { frame: 2, ms: 130, lift: -0.05 },
-  { frame: 5, ms: 135, lift: 0 },
+const JUMP_TIMING: ReadonlyArray<{ ms: number; lift: number; squash?: string }> = [
+  { ms: 65, lift: 0.04, squash: "scaleY(0.86) scaleX(1.1)" },
+  { ms: 130, lift: -0.38 },
+  { ms: 115, lift: -0.24 },
+  { ms: 130, lift: -0.05 },
+  { ms: 135, lift: 0 },
 ];
 
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 
 /**
- * Self-contained, deterministic sprite companion engine along the top edge of
- * the composer. No autonomy roulette, no jump enter/exit arcs, zero polling.
+ * Self-contained sprite companion engine confined to 10%–30% of the composer
+ * width. Cycles cleanly: walk → random action (cute / jump / short nap) →
+ * repeat, entering deep sleep after 4 repetitions until new activity arrives.
  */
 export class PetEngine {
   private readonly track: HTMLElement;
@@ -55,16 +49,18 @@ export class PetEngine {
 
   private variant: PetVariant;
   private size = PET_CELL_SIZE;
-  private limit = 0;
+  private minX = 0;
+  private maxX = 0;
   private x = 0;
-  private dir: -1 | 1 = -1;
+  private dir: -1 | 1 = 1;
 
-  private state: PetState = "idle";
+  private state: PetState = "walk";
   private index = 0;
   private walkCyclesLeft = WALK_CYCLES_PER_PATROL;
-  private nextAfterIdle: "walk" | "cute" = "walk";
+  private repetitions = 0;
+  private napUntil = 0;
+  private deepSleeping = false;
   private isRunning = false;
-  private lastActivityAt = Date.now();
   private timer: ReturnType<typeof setTimeout> | null = null;
   private fadeTimer: ReturnType<typeof setTimeout> | null = null;
   private hidden = document.hidden;
@@ -114,11 +110,10 @@ export class PetEngine {
 
     this.applyDimensions();
     this.applyAtlas();
-    this.x = this.limit * 0.48;
+    this.x = (this.minX + this.maxX) / 2;
     this.applyHorizontal(false, 0);
     this.draw(ROW_IDLE, 0);
 
-    // Smooth fade-in
     requestAnimationFrame(() => {
       if (!this.destroyed) this.viewport.classList.add("is-visible");
     });
@@ -129,17 +124,16 @@ export class PetEngine {
   setVariant(next: PetVariant): void {
     if (this.variant === next || this.destroyed) return;
     this.variant = next;
-    this.markActivity();
+    this.wake();
     if (this.fadeTimer !== null) clearTimeout(this.fadeTimer);
 
     if (this.motionQuery.matches) {
       this.applyDimensions();
       this.applyAtlas();
-      this.draw(this.isRunning ? ROW_READING : ROW_IDLE, 0);
+      this.draw(this.isRunning ? this.meta().readingSequence[0].row : ROW_IDLE, 0);
       return;
     }
 
-    // Smooth cross-fade swap (no jump animation)
     this.viewport.classList.remove("is-visible");
     this.fadeTimer = setTimeout(() => {
       this.fadeTimer = null;
@@ -156,18 +150,18 @@ export class PetEngine {
   setRunning(running: boolean): void {
     if (this.isRunning === running || this.destroyed) return;
     this.isRunning = running;
-    this.markActivity();
+    this.wake();
 
     if (running) {
       if (this.state !== "surprised") this.startReading();
     } else if (this.state === "reading") {
-      this.startIdle();
+      this.startWalk();
     }
   }
 
   triggerSend(): void {
     if (this.destroyed) return;
-    this.markActivity();
+    this.wake();
     this.startSurprised();
   }
 
@@ -207,12 +201,10 @@ export class PetEngine {
     return this.destroyed || this.hidden || this.motionQuery.matches;
   }
 
-  private markActivity(): void {
-    this.lastActivityAt = Date.now();
-  }
-
-  private shouldSleep(): boolean {
-    return !this.isRunning && Date.now() - this.lastActivityAt >= PET_SLEEP_TIMEOUT_MS;
+  private wake(): void {
+    this.repetitions = 0;
+    this.deepSleeping = false;
+    this.napUntil = 0;
   }
 
   private clearTimer(): void {
@@ -248,8 +240,11 @@ export class PetEngine {
   }
 
   private handleResize(): void {
-    this.limit = Math.max(0, this.track.clientWidth - this.size);
-    this.x = clamp(this.x, 0, this.limit);
+    const width = this.track.clientWidth;
+    const maxTrackX = Math.max(0, width - this.size);
+    this.minX = clamp(width * PET_PACE_MIN_RATIO, 0, maxTrackX);
+    this.maxX = clamp(width * PET_PACE_MAX_RATIO - this.size, this.minX, maxTrackX);
+    this.x = clamp(this.x, this.minX, this.maxX);
     this.applyHorizontal(false, 0);
   }
 
@@ -291,8 +286,13 @@ export class PetEngine {
   }
 
   private startCurrentDefault(): void {
-    if (this.isRunning) this.startReading();
-    else this.startIdle();
+    if (this.isRunning) {
+      this.startReading();
+    } else if (this.deepSleeping) {
+      this.startSleep(true);
+    } else {
+      this.startWalk();
+    }
   }
 
   private syncPlayback(): void {
@@ -301,13 +301,13 @@ export class PetEngine {
       this.applyHorizontal(false, 0);
       this.applyLift(0, false, 0);
       this.clearEmote();
-      this.draw(this.isRunning ? ROW_READING : ROW_IDLE, this.isRunning ? 2 : 0);
+      this.draw(this.isRunning ? this.meta().readingSequence[0].row : ROW_IDLE, 0);
       return;
     }
-    this.markActivity();
     this.startCurrentDefault();
   }
 
+  /** Triggered on message send: quick anticipation hop + `!` emote. */
   private startSurprised(): void {
     this.clearTimer();
     this.state = "surprised";
@@ -318,27 +318,36 @@ export class PetEngine {
       this.draw(ROW_IDLE, 4);
       return;
     }
-    this.stepSurprised();
+    this.stepHop("surprised");
   }
 
-  private stepSurprised(): void {
-    if (this.index >= SURPRISE_STEPS.length) {
+  /** Playful jump/look-up action inside the walk→action cycle. */
+  private startJump(): void {
+    this.clearTimer();
+    this.clearEmote();
+    this.state = "jump";
+    this.index = 0;
+    this.stepHop("jump");
+  }
+
+  private stepHop(kind: "surprised" | "jump"): void {
+    const frames = this.meta().jumpFrames;
+    if (this.index >= JUMP_TIMING.length) {
       this.applyLift(0, false, 0);
       this.applyFacing(this.dir);
-      this.startCurrentDefault();
+      if (kind === "surprised") this.startCurrentDefault();
+      else this.afterAction();
       return;
     }
-    const step = SURPRISE_STEPS[this.index++];
-    this.draw(ROW_IDLE, step.frame);
+    const step = JUMP_TIMING[this.index];
+    this.draw(ROW_IDLE, frames[this.index]);
     this.applyFacing(this.dir, step.squash ?? "");
     this.applyLift(step.lift, true, step.ms);
-    this.schedule(step.ms, () => this.stepSurprised());
+    this.index++;
+    this.schedule(step.ms, () => this.stepHop(kind));
   }
 
-  /**
-   * Reading mode: stays planted horizontally, turns BACK toward the viewer so
-   * the companion faces the text above it, and pans only its head left-to-right.
-   */
+  /** Reading: calm sweep left→right, 3s pause, sweep right→left, 3s pause. */
   private startReading(): void {
     this.clearTimer();
     this.clearEmote();
@@ -346,55 +355,25 @@ export class PetEngine {
     this.index = 0;
     this.applyHorizontal(false, 0);
     this.applyLift(0, false, 0);
-    this.sprite.style.transform = "scaleX(1)";
     this.stepReading();
   }
 
   private stepReading(): void {
     if (!this.isRunning) {
-      this.startIdle();
+      this.startWalk();
       return;
     }
-    const step = READING_SEQUENCE[this.index % READING_SEQUENCE.length];
+    const seq = this.meta().readingSequence;
+    const step = seq[this.index % seq.length];
     this.index++;
-    this.draw(ROW_READING, step.frame);
+    this.draw(step.row, step.frame);
+    if (step.flip !== undefined) {
+      this.applyFacing(step.flip);
+    }
     this.schedule(step.ms, () => this.stepReading());
   }
 
-  private startIdle(): void {
-    this.clearTimer();
-    this.clearEmote();
-    this.state = "idle";
-    this.index = 0;
-    this.applyLift(0, false, 0);
-    this.applyFacing(this.dir);
-    this.stepIdle();
-  }
-
-  private stepIdle(): void {
-    if (this.shouldSleep()) {
-      this.startSleep();
-      return;
-    }
-    if (this.index >= IDLE_SEQUENCE.length) {
-      if (this.nextAfterIdle === "cute") {
-        this.nextAfterIdle = "walk";
-        this.startCute();
-        return;
-      }
-      if (this.limit > this.meta().stridePixels) {
-        this.nextAfterIdle = "cute";
-        this.startWalk();
-        return;
-      }
-      this.nextAfterIdle = "cute";
-      this.index = 0;
-    }
-    const step = IDLE_SEQUENCE[this.index++];
-    this.draw(ROW_IDLE, step.frame);
-    this.schedule(step.ms, () => this.stepIdle());
-  }
-
+  /** Walk inside [minX, maxX] (10%–30% of composer width), turning cleanly at edges. */
   private startWalk(): void {
     this.clearTimer();
     this.clearEmote();
@@ -407,20 +386,20 @@ export class PetEngine {
   }
 
   private ensureWalkRoom(): void {
+    if (this.maxX <= this.minX) {
+      this.applyFacing(this.dir);
+      return;
+    }
     const stride = this.meta().stridePixels;
-    if (this.dir === 1 && this.limit - this.x < stride) this.applyFacing(-1);
-    else if (this.dir === -1 && this.x < stride) this.applyFacing(1);
+    if (this.dir === 1 && this.maxX - this.x < stride) this.applyFacing(-1);
+    else if (this.dir === -1 && this.x - this.minX < stride) this.applyFacing(1);
     else this.applyFacing(this.dir);
   }
 
   private stepWalk(): void {
-    if (this.shouldSleep()) {
-      this.startSleep();
-      return;
-    }
     if (this.index >= WALK_FRAMES) {
       if (--this.walkCyclesLeft <= 0) {
-        this.startIdle();
+        this.pickNextAction();
         return;
       }
       this.index = 0;
@@ -429,10 +408,33 @@ export class PetEngine {
     const meta = this.meta();
     const ms = meta.walkDurationMs;
     this.draw(ROW_WALK, this.index);
-    this.x = clamp(this.x + this.dir * meta.rootMotion, 0, this.limit);
-    this.applyHorizontal(true, ms);
+    if (this.maxX > this.minX) {
+      this.x = clamp(this.x + this.dir * meta.rootMotion, this.minX, this.maxX);
+      this.applyHorizontal(true, ms);
+    }
     this.index++;
     this.schedule(ms, () => this.stepWalk());
+  }
+
+  /** After each short walk, pick randomly among cute (frequent), jump, or short nap. */
+  private pickNextAction(): void {
+    const r = Math.random();
+    if (r < 0.55) {
+      this.startCute();
+    } else if (r < 0.8) {
+      this.startJump();
+    } else {
+      this.startSleep(false);
+    }
+  }
+
+  private afterAction(): void {
+    this.repetitions++;
+    if (this.repetitions >= PET_DEEP_SLEEP_AFTER_REPS) {
+      this.startSleep(true);
+      return;
+    }
+    this.startWalk();
   }
 
   private startCute(): void {
@@ -447,24 +449,23 @@ export class PetEngine {
   }
 
   private stepCute(): void {
-    if (this.shouldSleep()) {
-      this.startSleep();
+    const seq = this.meta().cuteSequence;
+    if (this.index >= seq.length) {
+      this.afterAction();
       return;
     }
-    const sequence = this.meta().cuteSequence;
-    if (this.index >= sequence.length) {
-      this.startIdle();
-      return;
-    }
-    const step = sequence[this.index++];
-    this.draw(ROW_CUTE, step.frame);
+    const step = seq[this.index++];
+    this.draw(step.row, step.frame);
     this.schedule(step.ms, () => this.stepCute());
   }
 
-  private startSleep(): void {
+  private startSleep(permanent: boolean): void {
     this.clearTimer();
     this.state = "sleep";
     this.index = 0;
+    this.deepSleeping = permanent;
+    this.napUntil = permanent ? 0 : Date.now() + PET_NAP_DURATION_MS;
+    this.applyHorizontal(false, 0);
     this.applyLift(0, false, 0);
     this.applyFacing(this.dir);
     this.showSleepEmote();
@@ -472,12 +473,15 @@ export class PetEngine {
   }
 
   private stepSleep(): void {
+    if (!this.deepSleeping && this.napUntil > 0 && Date.now() >= this.napUntil) {
+      this.afterAction();
+      return;
+    }
     if (this.index >= SLEEP_DURATIONS.length) {
       this.index = 2; // loop peaceful breathing frames 2..5
     }
     const ms = SLEEP_DURATIONS[this.index];
     this.draw(ROW_SLEEP, this.index);
-    // Subtle breathing squash-and-expand follow-through on loop frames
     const breath =
       this.index === 2 || this.index === 4
         ? "scaleY(1.03) scaleX(0.99)"

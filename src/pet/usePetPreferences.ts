@@ -10,7 +10,7 @@ export interface PetPreferences {
 
 const DEFAULT_PREFS: PetPreferences = {
   enabled: false,
-  variant: "ink",
+  variant: "wire",
 };
 
 function readPrefs(): PetPreferences {
@@ -21,7 +21,7 @@ function readPrefs(): PetPreferences {
     const variant =
       parsed.variant && (PET_VARIANTS as readonly string[]).includes(parsed.variant)
         ? parsed.variant
-        : "ink";
+        : "wire";
     return {
       enabled: parsed.enabled === true,
       variant,
