@@ -332,7 +332,7 @@ export function useSessionSync(
       setMessages((prev) => [...prev, msg]);
       setRuntime((prev) =>
         prev.state === "idle" || prev.state === "error"
-          ? { ...prev, state: "running", phase: "waiting_model", startedAt: Date.now(), lastError: undefined }
+          ? { ...prev, state: "running", startedAt: Date.now(), lastError: undefined }
           : prev,
       );
       return id;

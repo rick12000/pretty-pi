@@ -16,7 +16,7 @@ import type {
   ThinkingLevel,
 } from "../shared/contracts.js";
 import { THINKING_LEVELS } from "../shared/contracts.js";
-import { getArchivedSessionIds, removeArchivedSessionId } from "./settings-store.js";
+import { getArchivedSessionIds, getRoundDurations, removeArchivedSessionId } from "./settings-store.js";
 
 const IDLE_RUNTIME: SessionRuntimeStatus = {
   state: "idle",
@@ -461,6 +461,7 @@ export function buildSessionTranscript(
 
   let latestModel: { provider: string; id: string } | null = null;
   let latestThinking: ThinkingLevel = "low";
+  const savedDurations = getRoundDurations();
   const messages: DisplayMessage[] = [];
 
   for (const entry of branchEntries) {
@@ -533,8 +534,14 @@ export function buildSessionTranscript(
         }
       }
 
-      if (display.role === "assistant" && display.provider && display.model) {
-        latestModel = { provider: display.provider, id: display.model };
+      if (display.role === "assistant") {
+        if (display.provider && display.model) {
+          latestModel = { provider: display.provider, id: display.model };
+        }
+        const storedDuration = savedDurations[entry.id];
+        if (typeof storedDuration === "number") {
+          display.durationMs = storedDuration;
+        }
       }
 
       messages.push(display);

@@ -8,7 +8,10 @@ interface PersistedUiState {
   settings: AppSettings;
   archivedSessionIds: string[];
   recentWorkspaces: string[];
+  roundDurations: Record<string, number>;
 }
+
+const MAX_ROUND_DURATIONS = 5_000;
 
 const DEFAULT_SETTINGS: AppSettings = {
   defaultRunningBehavior: "queue",
@@ -64,10 +67,20 @@ function readUiState(agentDir = getAgentDir()): PersistedUiState {
       settings: { ...DEFAULT_SETTINGS, defaultCwd: os.homedir() },
       archivedSessionIds: [],
       recentWorkspaces: [],
+      roundDurations: {},
     };
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<PersistedUiState>;
+    const rawDurations = parsed.roundDurations;
+    const roundDurations: Record<string, number> = {};
+    if (rawDurations && typeof rawDurations === "object" && !Array.isArray(rawDurations)) {
+      for (const [k, v] of Object.entries(rawDurations)) {
+        if (typeof v === "number" && Number.isFinite(v) && v >= 0) {
+          roundDurations[k] = Math.round(v);
+        }
+      }
+    }
     return {
       settings: sanitizeSettings(parsed.settings),
       archivedSessionIds: Array.isArray(parsed.archivedSessionIds)
@@ -76,12 +89,14 @@ function readUiState(agentDir = getAgentDir()): PersistedUiState {
       recentWorkspaces: Array.isArray(parsed.recentWorkspaces)
         ? parsed.recentWorkspaces.filter((p): p is string => typeof p === "string")
         : [],
+      roundDurations,
     };
   } catch {
     return {
       settings: { ...DEFAULT_SETTINGS, defaultCwd: os.homedir() },
       archivedSessionIds: [],
       recentWorkspaces: [],
+      roundDurations: {},
     };
   }
 }
@@ -151,5 +166,26 @@ export function recordRecentWorkspace(cwd: string, agentDir = getAgentDir()): vo
   const state = readUiState(agentDir);
   const next = [cwd, ...state.recentWorkspaces.filter((p) => p.toLowerCase() !== cwd.toLowerCase())].slice(0, 12);
   state.recentWorkspaces = next;
+  writeUiState(state, agentDir);
+}
+
+export function getRoundDurations(agentDir = getAgentDir()): Record<string, number> {
+  return readUiState(agentDir).roundDurations;
+}
+
+export function saveRoundDuration(
+  entryId: string,
+  durationMs: number,
+  agentDir = getAgentDir(),
+): void {
+  if (!entryId || !Number.isFinite(durationMs) || durationMs < 0) return;
+  const state = readUiState(agentDir);
+  state.roundDurations[entryId] = Math.round(durationMs);
+  const keys = Object.keys(state.roundDurations);
+  if (keys.length > MAX_ROUND_DURATIONS) {
+    for (const oldKey of keys.slice(0, keys.length - MAX_ROUND_DURATIONS)) {
+      delete state.roundDurations[oldKey];
+    }
+  }
   writeUiState(state, agentDir);
 }

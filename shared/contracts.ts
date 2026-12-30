@@ -38,20 +38,8 @@ export type SessionRuntimeState =
   | "compacting"
   | "error";
 
-export type SessionRuntimePhase =
-  | "idle"
-  | "waiting_model"
-  | "streaming"
-  | "running_tool"
-  | "finalizing_turn"
-  | "retrying"
-  | "compacting"
-  | "awaiting_input";
-
 export interface SessionRuntimeStatus {
   state: SessionRuntimeState;
-  phase?: SessionRuntimePhase;
-  phaseDetail?: string;
   startedAt: number | null;
   queuedSteeringCount: number;
   queuedFollowUpCount: number;
@@ -148,6 +136,7 @@ export interface DisplayMessage {
   customType?: string;
   display?: boolean;
   siblingBranches?: SiblingBranchInfo;
+  durationMs?: number;
 }
 
 export interface QueuedPromptItem {

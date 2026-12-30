@@ -226,7 +226,6 @@ export function App() {
           singleLineTitle.length > 72 ? `${singleLineTitle.slice(0, 71)}…` : singleLineTitle;
         const optimisticRuntime = {
           state: "running" as const,
-          phase: "waiting_model" as const,
           startedAt: Date.now(),
           queuedSteeringCount: 0,
           queuedFollowUpCount: 0,

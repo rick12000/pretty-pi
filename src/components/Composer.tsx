@@ -1012,43 +1012,11 @@ export function Composer({
               );
             })()}
 
-            {/* Execution Status Badge */}
-            {isRunning && (
-              <div
-                className={`inline-flex items-center gap-1.5 px-2 py-1 rounded-lg text-[11px] font-medium shrink-0 ${
-                  runtime.state === "awaiting_input"
-                    ? "bg-[var(--steer-soft)] text-[var(--steer)]"
-                    : "bg-[var(--accent-soft)] text-[var(--accent)]"
-                }`}
-              >
-                <span
-                  className={`w-1.5 h-1.5 rounded-full animate-pulse-dot ${
-                    runtime.state === "awaiting_input" ? "bg-[var(--steer)]" : "bg-[var(--accent)]"
-                  }`}
-                />
-                <span className="truncate max-w-[140px]">
-                  {runtime.state === "compacting"
-                    ? "Compacting"
-                    : runtime.state === "awaiting_input"
-                      ? "Awaiting input"
-                      : runtime.phase === "running_tool"
-                        ? `Tool: ${runtime.phaseDetail || "running"}`
-                        : runtime.phase === "finalizing_turn"
-                          ? runtime.phaseDetail
-                            ? `Finalizing (${runtime.phaseDetail})`
-                            : "Finalizing turn"
-                          : runtime.phase === "retrying"
-                            ? runtime.phaseDetail || "Retrying"
-                            : runtime.phase === "streaming"
-                              ? "Streaming"
-                              : "Thinking"}
-                </span>
-                {runtime.startedAt && (
-                  <span className="font-mono tabular-nums opacity-80">
-                    {formatRunElapsed(runtime.startedAt, nowTick)}
-                  </span>
-                )}
-              </div>
+            {/* Run Elapsed Counter (timer only, no staging text) */}
+            {isRunning && runtime.startedAt && (
+              <span className="inline-flex items-center px-1.5 py-1 text-[11px] font-mono tabular-nums text-[var(--text-muted)] shrink-0">
+                {formatRunElapsed(runtime.startedAt, nowTick)}
+              </span>
             )}
           </div>
 

@@ -23,7 +23,6 @@ import type {
   ImageAttachmentInput,
   QueuedPromptItem,
   RunningSendBehavior,
-  SessionRuntimePhase,
   SessionRuntimeStatus,
   SessionStreamEvent,
   SessionStreamSnapshot,
@@ -46,7 +45,7 @@ import {
   normalizeRawMessageToDisplay,
   resolveSessionFilePath,
 } from "./session-store.js";
-import { getAppSettings, recordRecentWorkspace } from "./settings-store.js";
+import { getAppSettings, recordRecentWorkspace, saveRoundDuration } from "./settings-store.js";
 
 const MESSAGE_UPDATE_COALESCE_MS = 33;
 const TOOL_UPDATE_COALESCE_MS = 150;
@@ -239,14 +238,11 @@ export class LiveSession {
   private pendingPromptCount = 0;
   private startedAt: number | null = null;
   private lastError: string | undefined;
-  private currentPhase: SessionRuntimePhase = "idle";
-  private phaseDetail: string | undefined;
   private liveMsgCounter = 0;
   private currentAssistantMsgId: string | null = null;
   private unsubscribeSdk: (() => void) | null = null;
   private deltaWindowTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingDelta: { messageId: string; delta: CoalesceableDelta } | null = null;
-  private turnEndHookTimer: ReturnType<typeof setTimeout> | null = null;
   private promptAdmissionTail: Promise<void> = Promise.resolve();
   private toolUpdateTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private pendingToolOutputs = new Map<string, string>();
@@ -338,38 +334,15 @@ export class LiveSession {
 
   getRuntimeStatus(): SessionRuntimeStatus {
     let state: SessionRuntimeStatus["state"] = "idle";
-    let phase: SessionRuntimePhase = "idle";
-    let phaseDetail: string | undefined = this.phaseDetail;
 
     if (this.session.isCompacting) {
       state = "compacting";
-      phase = "compacting";
-      phaseDetail = undefined;
     } else if (this.isRunning() && this.ui.hasBlockingRequest()) {
       state = "awaiting_input";
-      phase = "awaiting_input";
-      phaseDetail = undefined;
     } else if (this.isRunning()) {
       state = "running";
-      if (this.session.isRetrying) {
-        phase = "retrying";
-      } else if (this.activeTools.size > 0) {
-        phase = "running_tool";
-        const firstTool = this.activeTools.values().next().value;
-        phaseDetail = firstTool?.toolName;
-      } else if (this.streamingMessage) {
-        phase = "streaming";
-        phaseDetail = undefined;
-      } else {
-        phase = this.currentPhase !== "idle" ? this.currentPhase : "waiting_model";
-      }
     } else if (this.lastError) {
       state = "error";
-      phase = "idle";
-      phaseDetail = undefined;
-    } else {
-      phase = "idle";
-      phaseDetail = undefined;
     }
 
     let queuedSteeringCount = 0;
@@ -381,8 +354,6 @@ export class LiveSession {
 
     return {
       state,
-      phase,
-      ...(phaseDetail ? { phaseDetail } : {}),
       startedAt: this.isRunning() ? this.startedAt : null,
       queuedSteeringCount,
       queuedFollowUpCount,
@@ -808,9 +779,8 @@ export class LiveSession {
 
       this.lastError = undefined;
       this.pendingPromptCount++;
-      this.startedAt = Date.now();
-      this.currentPhase = "waiting_model";
-      this.phaseDetail = undefined;
+      const runStartedAt = Date.now();
+      this.startedAt = runStartedAt;
       this.broadcastRuntime();
 
       // Launch asynchronously on the persistent backend — survives browser disconnect!
@@ -836,21 +806,22 @@ export class LiveSession {
         })
         .finally(() => {
           release();
-          this.clearTurnEndHookTimer();
           this.flushPendingDelta();
           this.pendingPromptCount = Math.max(0, this.pendingPromptCount - 1);
           this.streamingMessage = null;
           this.currentAssistantMsgId = null;
           this.activeTools.clear();
-          this.currentPhase = "idle";
-          this.phaseDetail = undefined;
+          const leafId = this.session.sessionManager.getLeafId();
+          if (leafId) {
+            saveRoundDuration(leafId, Math.max(0, Date.now() - runStartedAt));
+          }
           this.syncDiskWatermark();
           invalidateSessionFileCache(this.sessionFile);
           this.emitStateChanged();
           this.emit({
             type: "transcript_reload",
             reason: "run_finished",
-            leafId: this.session.sessionManager.getLeafId(),
+            leafId,
           });
           this.broadcastRuntime();
           this.onSessionsChanged("run_finished");
@@ -892,7 +863,6 @@ export class LiveSession {
   }
 
   async stop(): Promise<void> {
-    this.clearTurnEndHookTimer();
     this.flushPendingDelta();
     this.ui.cancelAllBlocking();
     if (this.session.isCompacting) {
@@ -932,8 +902,6 @@ export class LiveSession {
     this.streamingMessage = null;
     this.currentAssistantMsgId = null;
     this.activeTools.clear();
-    this.currentPhase = "idle";
-    this.phaseDetail = undefined;
     this.lastError = undefined;
 
     if (!settledInTime) {
@@ -1143,7 +1111,6 @@ export class LiveSession {
     this.stopFileWatcher();
     if (this.idleTimer) clearTimeout(this.idleTimer);
     if (this.deltaWindowTimer) clearTimeout(this.deltaWindowTimer);
-    this.clearTurnEndHookTimer();
     for (const timer of this.toolUpdateTimers.values()) clearTimeout(timer);
     this.toolUpdateTimers.clear();
     this.pendingToolOutputs.clear();
@@ -1171,13 +1138,6 @@ export class LiveSession {
     return previous.then(() => release);
   }
 
-  private clearTurnEndHookTimer(): void {
-    if (this.turnEndHookTimer) {
-      clearTimeout(this.turnEndHookTimer);
-      this.turnEndHookTimer = null;
-    }
-  }
-
   private isRegisteredExtensionCommand(trimmed: string): boolean {
     const space = trimmed.indexOf(" ");
     const name = space === -1 ? trimmed.slice(1) : trimmed.slice(1, space);
@@ -1191,39 +1151,16 @@ export class LiveSession {
   private handleSdkEvent(event: AgentSessionEvent): void {
     switch (event.type) {
       case "agent_start": {
-        this.clearTurnEndHookTimer();
         this.startedAt ??= Date.now();
         this.lastError = undefined;
-        this.currentPhase = "waiting_model";
-        this.phaseDetail = undefined;
         this.broadcastRuntime();
         break;
       }
       case "turn_start": {
-        this.clearTurnEndHookTimer();
-        this.currentPhase = "waiting_model";
-        this.phaseDetail = undefined;
         this.broadcastRuntime();
         break;
       }
-      case "turn_end": {
-        // Only surface "Finalizing (Extension hooks)" if turn_end takes > 300ms
-        // so normal fast turns never flicker.
-        this.clearTurnEndHookTimer();
-        this.turnEndHookTimer = setTimeout(() => {
-          this.turnEndHookTimer = null;
-          if (!this.isRunning() || this.streamingMessage || this.activeTools.size > 0) return;
-          this.currentPhase = "finalizing_turn";
-          this.phaseDetail = "Extension hooks";
-          this.broadcastRuntime();
-        }, 300);
-        this.turnEndHookTimer.unref?.();
-        break;
-      }
       case "auto_retry_start": {
-        this.clearTurnEndHookTimer();
-        this.currentPhase = "retrying";
-        this.phaseDetail = `Retry ${event.attempt}/${event.maxAttempts}`;
         this.ui.pushNotice(
           `Retrying (${event.attempt}/${event.maxAttempts}): ${event.errorMessage}`,
           "warning",
@@ -1232,8 +1169,6 @@ export class LiveSession {
         break;
       }
       case "auto_retry_end": {
-        this.currentPhase = event.success ? "waiting_model" : "idle";
-        this.phaseDetail = undefined;
         if (!event.success && event.finalError) {
           this.lastError = event.finalError;
           this.ui.pushNotice(`Retry failed: ${event.finalError}`, "error");
@@ -1243,12 +1178,9 @@ export class LiveSession {
       }
       case "agent_end":
       case "agent_settled": {
-        this.clearTurnEndHookTimer();
         this.flushPendingDelta();
         this.streamingMessage = null;
         this.currentAssistantMsgId = null;
-        this.currentPhase = "idle";
-        this.phaseDetail = undefined;
         this.syncDiskWatermark();
         invalidateSessionFileCache(this.sessionFile);
         this.emitStateChanged();
@@ -1256,7 +1188,6 @@ export class LiveSession {
         break;
       }
       case "message_start": {
-        this.clearTurnEndHookTimer();
         this.flushPendingDelta();
         const raw = event.message as unknown as Record<string, unknown>;
         const role = String(raw.role || "");
@@ -1265,8 +1196,6 @@ export class LiveSession {
           this.currentAssistantMsgId = msgId;
           const msg = normalizeRawMessageToDisplay(raw, msgId);
           this.streamingMessage = msg;
-          this.currentPhase = "streaming";
-          this.phaseDetail = undefined;
           this.emit({ type: "message_start", message: msg });
           this.broadcastRuntime();
         } else if (role === "user") {
@@ -1286,7 +1215,6 @@ export class LiveSession {
           this.currentAssistantMsgId = msgId;
           const initial = normalizeRawMessageToDisplay(raw, msgId);
           this.streamingMessage = { ...initial, content: [] };
-          this.currentPhase = "streaming";
           this.emit({ type: "message_start", message: this.streamingMessage });
         }
 
@@ -1327,7 +1255,6 @@ export class LiveSession {
         break;
       }
       case "tool_execution_start": {
-        this.clearTurnEndHookTimer();
         this.flushPendingDelta();
         const tool: ActiveToolExecution = {
           toolCallId: event.toolCallId,
@@ -1339,8 +1266,6 @@ export class LiveSession {
           startedAt: Date.now(),
         };
         this.activeTools.set(event.toolCallId, tool);
-        this.currentPhase = "running_tool";
-        this.phaseDetail = event.toolName;
         this.emit({ type: "tool_execution_start", tool });
         this.broadcastRuntime();
         break;
@@ -1358,10 +1283,6 @@ export class LiveSession {
         this.clearToolUpdateTimer(event.toolCallId);
         this.activeTools.delete(event.toolCallId);
         const resultText = extractToolUpdateText(event.result);
-        if (this.activeTools.size === 0) {
-          this.currentPhase = "waiting_model";
-          this.phaseDetail = undefined;
-        }
         this.emit({
           type: "tool_execution_end",
           toolCallId: event.toolCallId,

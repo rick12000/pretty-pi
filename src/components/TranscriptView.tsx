@@ -58,8 +58,8 @@ const ThinkingBlock = memo(function ThinkingBlock({
   useEffect(() => {
     if (!streaming) return;
     const timer = setInterval(() => {
-      setElapsedSec((Date.now() - startedAtRef.current) / 1000);
-    }, 200);
+      setElapsedSec(Math.floor((Date.now() - startedAtRef.current) / 1000));
+    }, 500);
     return () => clearInterval(timer);
   }, [streaming]);
 
@@ -81,9 +81,9 @@ const ThinkingBlock = memo(function ThinkingBlock({
             streaming ? "animate-pulse-dot" : ""
           }`}
         />
-        <span className="font-medium">
+        <span className="font-medium tabular-nums">
           {streaming
-            ? `Reasoning…${elapsedSec >= 0.5 ? ` ${elapsedSec.toFixed(1)}s` : ""}`
+            ? `Reasoning…${elapsedSec >= 1 ? ` ${elapsedSec}s` : ""}`
             : "Reasoning"}
         </span>
         <span className="text-[11px] text-[var(--text-muted)] ml-auto font-mono">
@@ -266,11 +266,20 @@ const UserMessageRow = memo(function UserMessageRow({
   );
 });
 
+function formatRoundDuration(ms: number): string {
+  const sec = Math.max(0, Math.round(ms / 1000));
+  if (sec < 60) return `${sec}s`;
+  const mins = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return rem > 0 ? `${mins}m ${rem}s` : `${mins}m`;
+}
+
 const AssistantMessageRow = memo(function AssistantMessageRow({
   msg,
   isLive,
   sessionRunning,
   roundEndCopyText,
+  roundDurationMs,
   showRoundFooter,
   toolResultsById,
   activeToolsById,
@@ -281,6 +290,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   isLive: boolean;
   sessionRunning: boolean;
   roundEndCopyText?: string;
+  roundDurationMs?: number;
   showRoundFooter: boolean;
   toolResultsById: ReadonlyMap<string, DisplayMessage>;
   activeToolsById: ReadonlyMap<string, ActiveToolExecution>;
@@ -369,6 +379,16 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
             <GitFork className="w-3.5 h-3.5" />
             <span>Fork</span>
           </button>
+          {typeof roundDurationMs === "number" && roundDurationMs >= 0 && (
+            <>
+              <span className="text-[11px] opacity-60 px-0.5" aria-hidden="true">
+                ·
+              </span>
+              <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)]">
+                {formatRoundDuration(roundDurationMs)}
+              </span>
+            </>
+          )}
         </div>
       )}
     </div>
@@ -491,16 +511,27 @@ export const TranscriptView = memo(function TranscriptView({
   // so Copy + Fork render once at the bottom of every finished round (and at the bottom
   // of the latest finished response right above the composer).
   const roundEndMetaById = useMemo(() => {
-    const map = new Map<string, { copyText: string }>();
+    const map = new Map<string, { copyText: string; durationMs?: number }>();
     let lastAsst: DisplayMessage | null = null;
+    let roundUserTs: number | null = null;
     let roundTexts: string[] = [];
+
+    const finalizeRound = () => {
+      if (!lastAsst || lastAsst.id === streamingId) return;
+      const durationMs =
+        typeof lastAsst.durationMs === "number"
+          ? lastAsst.durationMs
+          : roundUserTs !== null && lastAsst.timestamp >= roundUserTs
+            ? lastAsst.timestamp - roundUserTs
+            : undefined;
+      map.set(lastAsst.id, { copyText: roundTexts.join("\n\n"), durationMs });
+    };
 
     for (const msg of renderedMessages) {
       if (msg.role === "user") {
-        if (lastAsst && lastAsst.id !== streamingId) {
-          map.set(lastAsst.id, { copyText: roundTexts.join("\n\n") });
-        }
+        finalizeRound();
         lastAsst = null;
+        roundUserTs = msg.timestamp;
         roundTexts = [];
       } else if (msg.role === "assistant") {
         const plain = extractPlainText(msg).trim();
@@ -509,9 +540,7 @@ export const TranscriptView = memo(function TranscriptView({
       }
     }
 
-    if (lastAsst && !isRunning && lastAsst.id !== streamingId) {
-      map.set(lastAsst.id, { copyText: roundTexts.join("\n\n") });
-    }
+    if (!isRunning) finalizeRound();
     return map;
   }, [renderedMessages, isRunning, streamingId]);
 
@@ -579,6 +608,7 @@ export const TranscriptView = memo(function TranscriptView({
                       isLive={msg.id === streamingId}
                       sessionRunning={isRunning}
                       roundEndCopyText={roundMeta?.copyText}
+                      roundDurationMs={roundMeta?.durationMs}
                       showRoundFooter={Boolean(roundMeta)}
                       toolResultsById={toolResultsById}
                       activeToolsById={activeToolsById}
