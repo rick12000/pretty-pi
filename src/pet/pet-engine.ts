@@ -53,7 +53,7 @@ export class PetEngine {
   private readonly motionQuery: MediaQueryList;
 
   private variant: PetVariant;
-  private readonly size = PET_CELL_SIZE;
+  private size = PET_CELL_SIZE;
   private limit = 0;
   private x = 0;
   private dir: -1 | 1 = -1;
@@ -131,6 +131,7 @@ export class PetEngine {
     if (this.fadeTimer !== null) clearTimeout(this.fadeTimer);
 
     if (this.motionQuery.matches) {
+      this.applyDimensions();
       this.applyAtlas();
       this.draw(this.isRunning ? ROW_READING : ROW_IDLE, 0);
       return;
@@ -141,6 +142,7 @@ export class PetEngine {
     this.fadeTimer = setTimeout(() => {
       this.fadeTimer = null;
       if (this.destroyed) return;
+      this.applyDimensions();
       this.applyAtlas();
       this.startCurrentDefault();
       requestAnimationFrame(() => {
@@ -228,9 +230,11 @@ export class PetEngine {
   }
 
   private applyDimensions(): void {
+    const scale = this.meta().scale;
+    this.size = Math.round(PET_CELL_SIZE * scale);
     this.host.style.width = `${this.size}px`;
     this.host.style.height = `${this.size}px`;
-    this.host.style.bottom = `${-PET_FOOT_OFFSET}px`;
+    this.host.style.bottom = `${-Math.round(PET_FOOT_OFFSET * scale)}px`;
     this.sprite.style.width = `${this.size}px`;
     this.sprite.style.height = `${this.size}px`;
     this.sprite.style.backgroundSize = `${PET_ATLAS_COLS * this.size}px ${PET_ATLAS_ROWS * this.size}px`;

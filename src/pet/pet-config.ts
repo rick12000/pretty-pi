@@ -20,6 +20,7 @@ export interface FrameStep {
 export interface PetMeta {
   label: string;
   atlas: string;
+  scale: number;
   stridePixels: number;
   rootMotion: number;
   walkDurationMs: number;
@@ -52,22 +53,25 @@ export const PET_METADATA: Record<PetVariant, PetMeta> = {
   ink: {
     label: "Ink",
     atlas: inkAtlas,
-    stridePixels: 26.4,
-    rootMotion: 2.2,
-    walkDurationMs: 82,
+    scale: 1,
+    stridePixels: 28.8,
+    rootMotion: 2.4,
+    walkDurationMs: 78,
   },
   wire: {
     label: "Wire",
     atlas: wireAtlas,
-    stridePixels: 22.8,
-    rootMotion: 1.9,
-    walkDurationMs: 78,
+    scale: 0.7,
+    stridePixels: 18.6,
+    rootMotion: 1.55,
+    walkDurationMs: 70,
   },
   bud: {
     label: "Bud",
     atlas: budAtlas,
-    stridePixels: 10.8,
-    rootMotion: 0.9,
-    walkDurationMs: 108,
+    scale: 0.85,
+    stridePixels: 9.8,
+    rootMotion: 0.82,
+    walkDurationMs: 105,
   },
 };
