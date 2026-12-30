@@ -1067,12 +1067,12 @@ export function Composer({
             ) : (
               <div ref={sendMenuRef} className="relative">
                 <div
-                  className={`inline-flex items-stretch h-8 rounded-lg transition-colors ${
+                  className={`inline-flex items-stretch h-8 rounded-lg transition-all ${
                     isRunning && behavior === "steer"
                       ? "bg-[var(--steer)] text-white"
                       : canSend
-                        ? "bg-[var(--accent)] text-white"
-                        : "bg-[var(--accent-btn-bg)] border border-[var(--accent-btn-border)] text-[var(--accent-btn-text)]"
+                        ? "pi-ice-send"
+                        : "pi-ice-surface border pi-ice-border"
                   }`}
                 >
                   <button
@@ -1093,11 +1093,11 @@ export function Composer({
                           : "Queue message"
                         : "Send message"
                     }
-                    className={`inline-flex items-center justify-center pl-2.5 pr-2 rounded-l-lg transition-colors disabled:opacity-55 disabled:cursor-not-allowed ${
+                    className={`inline-flex items-center justify-center pl-2.5 pr-2 rounded-l-lg transition-colors disabled:opacity-60 disabled:cursor-not-allowed ${
                       isRunning && behavior === "steer"
                         ? "hover:bg-black/10"
                         : canSend
-                          ? "hover:bg-[var(--accent-hover)]"
+                          ? "hover:bg-white/10"
                           : ""
                     }`}
                   >
@@ -1107,8 +1107,8 @@ export function Composer({
                   <span
                     className={`w-px my-1.5 ${
                       canSend || (isRunning && behavior === "steer")
-                        ? "bg-white/25"
-                        : "bg-[var(--accent-btn-border)]"
+                        ? "bg-white/30"
+                        : "pi-ice-divider"
                     }`}
                     aria-hidden="true"
                   />
@@ -1128,9 +1128,7 @@ export function Composer({
                     className={`inline-flex items-center justify-center px-1.5 rounded-r-lg transition-colors ${
                       isRunning && behavior === "steer"
                         ? "hover:bg-black/10"
-                        : canSend
-                          ? "hover:bg-[var(--accent-hover)]"
-                          : "hover:bg-[var(--accent-btn-hover)]"
+                        : "hover:bg-white/15"
                     }`}
                   >
                     <ChevronDown className="w-3 h-3" />

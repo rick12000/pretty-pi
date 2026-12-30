@@ -199,25 +199,25 @@ export const Sidebar = memo(function Sidebar({
 
       {/* Unified New Conversation + Workspace Folder Selector */}
       <div className="px-3 pb-2.5">
-        <div className="flex items-stretch rounded-lg border border-[var(--accent-btn-border)] overflow-hidden">
+        <div className="flex items-stretch h-8 rounded-lg pi-ice-send overflow-hidden">
           <button
             type="button"
             onClick={() => onNewSession()}
             title={`New Conversation in ${newSessionWorkspace || "default workspace"}`}
-            className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium bg-[var(--accent-btn-bg)] hover:bg-[var(--accent-btn-hover)] text-[var(--accent-btn-text)] transition-colors shrink-0"
+            className="inline-flex items-center justify-center gap-1.5 px-2.5 text-xs font-medium text-white hover:bg-white/10 transition-colors shrink-0"
           >
-            <Plus className="w-3.5 h-3.5 shrink-0" />
+            <Plus className="w-3.5 h-3.5 shrink-0 stroke-[2.25]" />
             <span>New Conversation</span>
           </button>
-          <span className="w-px bg-[var(--accent-btn-border)] shrink-0" aria-hidden="true" />
+          <span className="w-px my-1.5 bg-white/30 shrink-0" aria-hidden="true" />
           <button
             type="button"
             onClick={onOpenDirectoryPicker}
             title={`Workspace for new conversations: ${newSessionWorkspace || "Not set"} (click to change)`}
             aria-label="Change workspace folder for new conversations"
-            className="flex-1 min-w-0 inline-flex items-center gap-1 px-2 py-1.5 text-[11px] bg-[var(--bg-elevated)]/75 hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+            className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 text-[11px] font-medium text-white/90 hover:text-white hover:bg-white/10 transition-colors"
           >
-            <Folder className="w-3 h-3 text-[var(--text-muted)] shrink-0" />
+            <Folder className="w-3 h-3 shrink-0" />
             <span className="truncate font-mono">{folderLabelFromPath(newSessionWorkspace)}</span>
           </button>
         </div>

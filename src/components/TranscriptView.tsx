@@ -520,10 +520,16 @@ export const TranscriptView = memo(function TranscriptView({
       <div
         ref={scrollContainerRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-y-auto px-8 sm:px-12 pt-8 pb-4"
+        className={`flex-1 overflow-y-auto px-8 sm:px-12 ${
+          renderedMessages.length === 0 && !loading ? "py-4 flex flex-col" : "pt-8 pb-4"
+        }`}
         style={{ scrollbarGutter: "stable both-edges" }}
       >
-        <div className="w-full max-w-[768px] mx-auto">
+        <div
+          className={`w-full max-w-[768px] mx-auto ${
+            renderedMessages.length === 0 && !loading ? "flex-1 flex flex-col" : ""
+          }`}
+        >
           {/* Extension Header (if any) */}
           {extensionHeader && extensionHeader.length > 0 && (
             <div className="mb-4 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-xs">
@@ -532,7 +538,7 @@ export const TranscriptView = memo(function TranscriptView({
           )}
 
           {renderedMessages.length === 0 && !loading ? (
-            <div className="min-h-[60vh] flex flex-col items-center justify-center text-center py-8">
+            <div className="flex-1 flex flex-col items-center justify-center text-center">
               <img
                 src={logoIcon}
                 alt="Pretty Pi"
@@ -707,7 +713,7 @@ export const TranscriptView = memo(function TranscriptView({
             </div>
           )}
 
-          <div className="h-10" />
+          {renderedMessages.length > 0 && <div className="h-10" />}
         </div>
       </div>
 
