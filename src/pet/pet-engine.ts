@@ -1,5 +1,4 @@
 import {
-  CUTE_SEQUENCE,
   IDLE_SEQUENCE,
   PET_ATLAS_COLS,
   PET_ATLAS_ROWS,
@@ -452,11 +451,12 @@ export class PetEngine {
       this.startSleep();
       return;
     }
-    if (this.index >= CUTE_SEQUENCE.length) {
+    const sequence = this.meta().cuteSequence;
+    if (this.index >= sequence.length) {
       this.startIdle();
       return;
     }
-    const step = CUTE_SEQUENCE[this.index++];
+    const step = sequence[this.index++];
     this.draw(ROW_CUTE, step.frame);
     this.schedule(step.ms, () => this.stepCute());
   }
