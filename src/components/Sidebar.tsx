@@ -33,6 +33,7 @@ interface Props {
   onDeleteSession: (id: string) => Promise<void>;
   onOpenSettings: () => void;
   onCollapseSidebar: () => void;
+  footerAction?: React.ReactNode;
 }
 
 function folderLabelFromPath(cwd: string): string {
@@ -69,6 +70,7 @@ export const Sidebar = memo(function Sidebar({
   onDeleteSession,
   onOpenSettings,
   onCollapseSidebar,
+  footerAction,
 }: Props) {
   const [query, setQuery] = useState("");
   const [searchResults, setSearchResults] = useState<SessionSearchResult[] | null>(null);
@@ -550,6 +552,7 @@ export const Sidebar = memo(function Sidebar({
             {activeRunsCount} active
           </span>
         )}
+        {footerAction}
       </div>
     </aside>
   );

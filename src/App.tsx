@@ -31,6 +31,9 @@ import {
   useSessionSync,
   useWorkspaceSync,
 } from "./hooks/useWorkspaceSync";
+import { PetToggleButton } from "./pet/PetToggleButton";
+import { PetTrack } from "./pet/PetTrack";
+import { usePetPreferences } from "./pet/usePetPreferences";
 
 const DRAFT_STORAGE_PREFIX = "pretty-pi:draft:";
 
@@ -86,6 +89,9 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [dirPickerOpen, setDirPickerOpen] = useState(false);
   const [uiError, setUiError] = useState<string | null>(null);
+  const { prefs: petPrefs, setEnabled: setPetEnabled, setVariant: setPetVariant } =
+    usePetPreferences();
+  const [petSendNonce, setPetSendNonce] = useState(0);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -323,6 +329,7 @@ export function App() {
   const handleSend = useCallback(
     async (text: string, images: ImageAttachmentInput[], behavior: RunningSendBehavior) => {
       setUiError(null);
+      setPetSendNonce((n) => n + 1);
       const isCurrentlyRunning =
         sessionState.runtime.state === "running" ||
         sessionState.runtime.state === "awaiting_input" ||
@@ -612,6 +619,18 @@ export function App() {
     return null;
   }, [sessionState.contextUsage, sessionState.messages, activeSessionId, workspace.models, effectiveModel]);
 
+  const petFooterAction = useMemo(
+    () => (
+      <PetToggleButton
+        enabled={petPrefs.enabled}
+        variant={petPrefs.variant}
+        onToggleEnabled={setPetEnabled}
+        onSelectVariant={setPetVariant}
+      />
+    ),
+    [petPrefs.enabled, petPrefs.variant, setPetEnabled, setPetVariant],
+  );
+
   return (
     <div className="h-full w-full flex bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
       {/* Left Sidebar (memoized so typing & 33ms streaming never re-render it) */}
@@ -630,6 +649,7 @@ export function App() {
           onDeleteSession={handleDeleteSession}
           onOpenSettings={handleOpenSettings}
           onCollapseSidebar={handleCollapseSidebar}
+          footerAction={petFooterAction}
         />
       )}
 
@@ -748,6 +768,13 @@ export function App() {
             <ExtensionWidgetsBar
               widgets={sessionState.extensionWidgets}
               placement="aboveEditor"
+            />
+
+            <PetTrack
+              enabled={petPrefs.enabled}
+              variant={petPrefs.variant}
+              isRunning={isRunning}
+              sendNonce={petSendNonce}
             />
 
             <Composer
