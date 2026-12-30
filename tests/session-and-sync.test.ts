@@ -238,6 +238,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
       model: { provider: "local-qwen", id: "gotenks-large" },
       thinkingLevel: "low",
       sessionManager: {
+        isPersisted: () => true,
         getCwd: () => process.cwd(),
         getSessionFile: () => "",
         getHeader: () => ({ id: "queue-test-1", cwd: process.cwd(), timestamp: new Date().toISOString() }),
@@ -336,6 +337,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
       model: { provider: "local-qwen", id: "gotenks-large" },
       thinkingLevel: "low",
       sessionManager: {
+        isPersisted: () => true,
         getCwd: () => process.cwd(),
         getSessionFile: () => "",
         getHeader: () => ({ id: "stream-test-1", cwd: process.cwd(), timestamp: new Date().toISOString() }),
@@ -462,6 +464,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
       model: { provider: "local-qwen", id: "gotenks-large" },
       thinkingLevel: "low",
       sessionManager: {
+        isPersisted: () => true,
         getCwd: () => process.cwd(),
         getSessionFile: () => "",
         getHeader: () => ({ id: "stop-test-1", cwd: process.cwd(), timestamp: new Date().toISOString() }),
@@ -531,6 +534,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
         model: { provider: "local-qwen", id: "gotenks-large" },
         thinkingLevel: "low",
         sessionManager: {
+          isPersisted: () => true,
           getCwd: () => tmpDir,
           getSessionFile: () => sessionFile,
           getHeader: () => ({ id: "term-sync-1", cwd: tmpDir, timestamp: "2026-12-29T10:00:00.000Z" }),
@@ -637,6 +641,103 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
       const detail = (await dRes.json()) as { model: { provider: string; id: string }; thinkingLevel: string };
       assert.deepEqual(detail.model, { provider: targetModel.provider, id: targetModel.id });
       assert.equal(detail.thinkingLevel, nextLevel);
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("keeps ephemeral anonymous sessions strictly in memory with zero disk or sidebar persistence", async () => {
+    const { getSessionsRootDir } = await import("../server/session-store.ts");
+    const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
+
+    const listFilesRecursive = (dir: string): string[] => {
+      if (!fs.existsSync(dir)) return [];
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...listFilesRecursive(full));
+        else out.push(full);
+      }
+      return out.sort();
+    };
+
+    const sessionsDir = getSessionsRootDir();
+    const uiStatePath = path.join(getAgentDir(), "pretty-pi-ui.json");
+    const filesBefore = listFilesRecursive(sessionsDir);
+    const uiStateBefore = fs.existsSync(uiStatePath) ? fs.readFileSync(uiStatePath, "utf8") : null;
+
+    const app = createPrettyPiServer();
+    await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const addr = app.server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // 1. Create ephemeral session
+      const createRes = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = (await createRes.json()) as {
+        session: { id: string; path: string; ephemeral?: boolean };
+        detail: { ephemeral?: boolean; runtimeSnapshot: { ephemeral?: boolean } };
+      };
+      const sid = created.session.id;
+      assert.equal(created.session.ephemeral, true);
+      assert.equal(created.detail.ephemeral, true);
+      assert.equal(created.detail.runtimeSnapshot.ephemeral, true);
+      assert.equal(created.session.path, "");
+
+      // Underlying Pi SessionManager must be non-persistent
+      const live = app.runtime.getLiveSession(sid);
+      assert.ok(live);
+      assert.equal(live.ephemeral, true);
+      assert.equal(live.session.sessionManager.isPersisted(), false);
+      assert.equal(live.sessionFile, "");
+
+      // 2. Invisible to sidebar listing, runtime statuses, and transient summaries
+      const listRes = await fetch(`${base}/api/sessions`);
+      const listBody = (await listRes.json()) as { sessions: Array<{ id: string }> };
+      assert.equal(listBody.sessions.some((s) => s.id === sid), false);
+      assert.equal(sid in app.runtime.getAllRuntimeStatuses(), false);
+      assert.equal(app.runtime.getTransientSummaries().some((s) => s.id === sid), false);
+
+      // 3. Disallow rename, archive, and fork
+      const patchRes = await fetch(`${base}/api/sessions/${sid}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name: "Should fail" }),
+      });
+      assert.equal(patchRes.status, 409);
+
+      const forkRes = await fetch(`${base}/api/sessions/${sid}/fork`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      assert.equal(forkRes.status, 409);
+
+      // 4. Readable and mutable in memory while active
+      const detailRes = await fetch(`${base}/api/sessions/${sid}`);
+      assert.equal(detailRes.status, 200);
+      const detailBody = (await detailRes.json()) as { ephemeral?: boolean };
+      assert.equal(detailBody.ephemeral, true);
+
+      // 5. Explicit delete disposes completely and subsequent GET returns 404
+      const delRes = await fetch(`${base}/api/sessions/${sid}`, { method: "DELETE" });
+      assert.equal(delRes.status, 200);
+      assert.equal(app.runtime.getLiveSession(sid), undefined);
+
+      const afterDelRes = await fetch(`${base}/api/sessions/${sid}`);
+      assert.equal(afterDelRes.status, 404);
+
+      // 6. Zero files created in ~/.pi/agent/sessions/ and zero writes to pretty-pi-ui.json
+      const filesAfter = listFilesRecursive(sessionsDir);
+      const uiStateAfter = fs.existsSync(uiStatePath) ? fs.readFileSync(uiStatePath, "utf8") : null;
+      assert.deepEqual(filesAfter, filesBefore);
+      assert.equal(uiStateAfter, uiStateBefore);
     } finally {
       await app.close();
     }

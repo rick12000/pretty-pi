@@ -426,6 +426,7 @@ export function searchSessions(query: string, agentDir = getAgentDir()): Session
 export function buildSessionTranscript(
   manager: SessionManager,
   requestedLeafId?: string | null,
+  ephemeralDurations?: ReadonlyMap<string, number>,
 ): {
   messages: DisplayMessage[];
   leafId: string | null;
@@ -461,7 +462,8 @@ export function buildSessionTranscript(
 
   let latestModel: { provider: string; id: string } | null = null;
   let latestThinking: ThinkingLevel = "low";
-  const savedDurations = getRoundDurations();
+  const isPersisted = manager.isPersisted();
+  const savedDurations = isPersisted ? getRoundDurations() : null;
   const messages: DisplayMessage[] = [];
 
   for (const entry of branchEntries) {
@@ -538,7 +540,9 @@ export function buildSessionTranscript(
         if (display.provider && display.model) {
           latestModel = { provider: display.provider, id: display.model };
         }
-        const storedDuration = savedDurations[entry.id];
+        const storedDuration = isPersisted
+          ? savedDurations?.[entry.id]
+          : ephemeralDurations?.get(entry.id);
         if (typeof storedDuration === "number") {
           display.durationMs = storedDuration;
         }

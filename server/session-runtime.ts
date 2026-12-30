@@ -230,6 +230,9 @@ function isCoalesceableDelta(delta: AssistantDeltaEvent): delta is CoalesceableD
 
 export class LiveSession {
   readonly ui: ExtensionUiHost;
+  readonly ephemeral: boolean;
+  private ephemeralRoundDurations = new Map<string, number>();
+  private ephemeralDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Set<SessionListener>();
   private streamingMessage: DisplayMessage | null = null;
   private activeTools = new Map<string, ActiveToolExecution>();
@@ -299,8 +302,11 @@ export class LiveSession {
       },
     });
 
+    this.ephemeral = !this.session.sessionManager.isPersisted();
     this.unsubscribeSdk = this.session.subscribe((event) => this.handleSdkEvent(event));
-    this.syncDiskWatermark();
+    if (!this.ephemeral) {
+      this.syncDiskWatermark();
+    }
     this.bindingPromise = this.bindExtensions(callbacks.onNewSessionFromExtension);
     this.resetIdleTimer();
   }
@@ -371,10 +377,19 @@ export class LiveSession {
     return (THINKING_LEVELS as readonly string[]).includes(lvl) ? (lvl as ThinkingLevel) : "low";
   }
 
+  getRoundDurationsMap(): ReadonlyMap<string, number> | undefined {
+    return this.ephemeral ? this.ephemeralRoundDurations : undefined;
+  }
+
   getSnapshot(): SessionStreamSnapshot {
-    const transcript = buildSessionTranscript(this.session.sessionManager);
+    const transcript = buildSessionTranscript(
+      this.session.sessionManager,
+      undefined,
+      this.getRoundDurationsMap(),
+    );
     return {
       sessionId: this.id,
+      ...(this.ephemeral ? { ephemeral: true } : {}),
       messages: transcript.messages,
       leafId: transcript.leafId,
       runtime: this.getRuntimeStatus(),
@@ -392,6 +407,7 @@ export class LiveSession {
   }
 
   syncDiskWatermark(): void {
+    if (this.ephemeral) return;
     const file = this.sessionFile;
     if (!file) return;
     try {
@@ -412,7 +428,7 @@ export class LiveSession {
    * this session's `.jsonl` file on disk while this LiveSession is idle.
    */
   hasExternalDiskChange(): boolean {
-    if (!this.isAlive() || this.isRunning() || this.internalWriteDepth > 0) return false;
+    if (this.ephemeral || !this.isAlive() || this.isRunning() || this.internalWriteDepth > 0) return false;
     const file = this.sessionFile;
     if (!file) return false;
     try {
@@ -426,7 +442,7 @@ export class LiveSession {
   }
 
   private startFileWatcher(): void {
-    if (this.fileWatcher || !this.isAlive()) return;
+    if (this.ephemeral || this.fileWatcher || !this.isAlive()) return;
     const file = this.sessionFile;
     if (!file || !fs.existsSync(file)) return;
     try {
@@ -465,6 +481,7 @@ export class LiveSession {
   }
 
   isDeletedOnDisk(): boolean {
+    if (this.ephemeral) return false;
     const file = this.sessionFile;
     if (!file) return false;
     if (fs.existsSync(file)) {
@@ -475,6 +492,7 @@ export class LiveSession {
   }
 
   getTransientSummary(): SessionSummary | null {
+    if (this.ephemeral) return null;
     const file = this.sessionFile;
     if (file && fs.existsSync(file)) {
       this.everExistedOnDisk = true;
@@ -526,6 +544,10 @@ export class LiveSession {
   }
 
   subscribe(listener: SessionListener): () => void {
+    if (this.ephemeralDisconnectTimer) {
+      clearTimeout(this.ephemeralDisconnectTimer);
+      this.ephemeralDisconnectTimer = null;
+    }
     const alreadySubscribed = this.listeners.has(listener);
     this.listeners.add(listener);
     this.resetIdleTimer();
@@ -537,6 +559,16 @@ export class LiveSession {
       this.listeners.delete(listener);
       if (this.listeners.size === 0) {
         this.stopFileWatcher();
+        if (this.ephemeral && this.isAlive()) {
+          // Grace period so transient reconnects survive while closing/refreshing the tab wipes RAM cleanly
+          this.ephemeralDisconnectTimer = setTimeout(() => {
+            this.ephemeralDisconnectTimer = null;
+            if (this.listeners.size === 0 && this.isAlive()) {
+              void this.stop().finally(() => void this.dispose());
+            }
+          }, 2_000);
+          this.ephemeralDisconnectTimer.unref?.();
+        }
       }
       this.resetIdleTimer();
     };
@@ -687,15 +719,17 @@ export class LiveSession {
             this.ui.pushNotice(this.lastError, "error");
           })
           .finally(() => {
-            this.syncDiskWatermark();
-            invalidateSessionFileCache(this.sessionFile);
+            if (!this.ephemeral) {
+              this.syncDiskWatermark();
+              invalidateSessionFileCache(this.sessionFile);
+            }
             this.emit({
               type: "transcript_reload",
               reason: "bash_done",
               leafId: this.session.sessionManager.getLeafId(),
             });
             this.broadcastRuntime();
-            this.onSessionsChanged("bash_done");
+            if (!this.ephemeral) this.onSessionsChanged("bash_done");
           });
         return { accepted: true, disposition: "command" };
       }
@@ -791,7 +825,7 @@ export class LiveSession {
           source: "interactive",
           preflightResult: () => {
             release();
-            if (!this.everExistedOnDisk) {
+            if (!this.ephemeral && !this.everExistedOnDisk) {
               this.onSessionsChanged("first_prompt");
             }
           },
@@ -812,11 +846,18 @@ export class LiveSession {
           this.currentAssistantMsgId = null;
           this.activeTools.clear();
           const leafId = this.session.sessionManager.getLeafId();
+          const durationMs = Math.max(0, Date.now() - runStartedAt);
           if (leafId) {
-            saveRoundDuration(leafId, Math.max(0, Date.now() - runStartedAt));
+            if (this.ephemeral) {
+              this.ephemeralRoundDurations.set(leafId, durationMs);
+            } else {
+              saveRoundDuration(leafId, durationMs);
+            }
           }
-          this.syncDiskWatermark();
-          invalidateSessionFileCache(this.sessionFile);
+          if (!this.ephemeral) {
+            this.syncDiskWatermark();
+            invalidateSessionFileCache(this.sessionFile);
+          }
           this.emitStateChanged();
           this.emit({
             type: "transcript_reload",
@@ -824,7 +865,7 @@ export class LiveSession {
             leafId,
           });
           this.broadcastRuntime();
-          this.onSessionsChanged("run_finished");
+          if (!this.ephemeral) this.onSessionsChanged("run_finished");
           this.resetIdleTimer();
         });
 
@@ -932,8 +973,10 @@ export class LiveSession {
     this.broadcastRuntime();
     try {
       await this.session.compact(customInstructions);
-      this.syncDiskWatermark();
-      invalidateSessionFileCache(this.sessionFile);
+      if (!this.ephemeral) {
+        this.syncDiskWatermark();
+        invalidateSessionFileCache(this.sessionFile);
+      }
       this.emit({
         type: "transcript_reload",
         reason: "compaction",
@@ -945,7 +988,7 @@ export class LiveSession {
       this.ui.pushNotice(`Compaction failed: ${msg}`, "warning");
     } finally {
       this.broadcastRuntime();
-      this.onSessionsChanged("compaction");
+      if (!this.ephemeral) this.onSessionsChanged("compaction");
     }
   }
 
@@ -964,8 +1007,10 @@ export class LiveSession {
     this.internalWriteDepth++;
     try {
       await this.session.setModel(found);
-      this.syncDiskWatermark();
-      invalidateSessionFileCache(this.sessionFile);
+      if (!this.ephemeral) {
+        this.syncDiskWatermark();
+        invalidateSessionFileCache(this.sessionFile);
+      }
       this.emitStateChanged();
     } finally {
       this.internalWriteDepth = Math.max(0, this.internalWriteDepth - 1);
@@ -979,8 +1024,10 @@ export class LiveSession {
     this.internalWriteDepth++;
     try {
       this.session.setThinkingLevel(level);
-      this.syncDiskWatermark();
-      invalidateSessionFileCache(this.sessionFile);
+      if (!this.ephemeral) {
+        this.syncDiskWatermark();
+        invalidateSessionFileCache(this.sessionFile);
+      }
       this.emitStateChanged();
     } finally {
       this.internalWriteDepth = Math.max(0, this.internalWriteDepth - 1);
@@ -988,6 +1035,9 @@ export class LiveSession {
   }
 
   rename(name: string): void {
+    if (this.ephemeral) {
+      throw new RuntimeError("Anonymous sessions cannot be renamed", 409, "ephemeral_session");
+    }
     this.internalWriteDepth++;
     try {
       this.session.setSessionName(name.trim());
@@ -1006,15 +1056,17 @@ export class LiveSession {
     await this.waitForExtensions();
     const res = await this.session.navigateTree(targetId, { summarize: false });
     if (!res.cancelled) {
-      this.syncDiskWatermark();
-      invalidateSessionFileCache(this.sessionFile);
+      if (!this.ephemeral) {
+        this.syncDiskWatermark();
+        invalidateSessionFileCache(this.sessionFile);
+      }
       this.emit({
         type: "transcript_reload",
         reason: "navigate_tree",
         leafId: this.session.sessionManager.getLeafId(),
       });
       this.emitStateChanged();
-      this.onSessionsChanged("navigate_tree");
+      if (!this.ephemeral) this.onSessionsChanged("navigate_tree");
     }
     return { cancelled: res.cancelled, editorText: res.editorText };
   }
@@ -1109,6 +1161,11 @@ export class LiveSession {
     if (this.closing) return;
     this.closing = true;
     this.stopFileWatcher();
+    if (this.ephemeralDisconnectTimer) {
+      clearTimeout(this.ephemeralDisconnectTimer);
+      this.ephemeralDisconnectTimer = null;
+    }
+    this.ephemeralRoundDurations.clear();
     if (this.idleTimer) clearTimeout(this.idleTimer);
     if (this.deltaWindowTimer) clearTimeout(this.deltaWindowTimer);
     for (const timer of this.toolUpdateTimers.values()) clearTimeout(timer);
@@ -1181,8 +1238,10 @@ export class LiveSession {
         this.flushPendingDelta();
         this.streamingMessage = null;
         this.currentAssistantMsgId = null;
-        this.syncDiskWatermark();
-        invalidateSessionFileCache(this.sessionFile);
+        if (!this.ephemeral) {
+          this.syncDiskWatermark();
+          invalidateSessionFileCache(this.sessionFile);
+        }
         this.emitStateChanged();
         this.broadcastRuntime();
         break;
@@ -1307,9 +1366,11 @@ export class LiveSession {
         break;
       }
       case "session_info_changed": {
-        this.syncDiskWatermark();
-        invalidateSessionFileCache(this.sessionFile);
-        this.onSessionsChanged("session_info_changed");
+        if (!this.ephemeral) {
+          this.syncDiskWatermark();
+          invalidateSessionFileCache(this.sessionFile);
+          this.onSessionsChanged("session_info_changed");
+        }
         break;
       }
       default:
@@ -1500,7 +1561,7 @@ export class SessionRuntimeManager {
   getAllRuntimeStatuses(): Record<string, SessionRuntimeStatus> {
     const map: Record<string, SessionRuntimeStatus> = {};
     for (const [id, live] of this.liveSessions) {
-      if (!live.isAlive()) continue;
+      if (!live.isAlive() || live.ephemeral) continue;
       const status = live.getRuntimeStatus();
       if (status.state !== "idle" || status.queuedSteeringCount > 0 || status.queuedFollowUpCount > 0) {
         map[id] = status;
@@ -1512,7 +1573,7 @@ export class SessionRuntimeManager {
   getTransientSummaries(): SessionSummary[] {
     const items: SessionSummary[] = [];
     for (const live of [...this.liveSessions.values()]) {
-      if (!live.isAlive()) continue;
+      if (!live.isAlive() || live.ephemeral) continue;
       if (live.isDeletedOnDisk() && !live.isRunning()) {
         void live.dispose();
         continue;
@@ -1648,7 +1709,7 @@ export class SessionRuntimeManager {
 
     const promise = (async () => {
       const oldLive = this.liveSessions.get(sessionId);
-      if (oldLive && oldLive.isRunning()) return oldLive;
+      if (oldLive && (oldLive.ephemeral || oldLive.isRunning())) return oldLive;
 
       const filePath = oldLive?.sessionFile || resolveSessionFilePath(sessionId);
       if (!filePath || !fs.existsSync(filePath)) {
@@ -1725,6 +1786,7 @@ export class SessionRuntimeManager {
     cwd: string;
     model?: { provider: string; id: string };
     thinkingLevel?: ThinkingLevel;
+    ephemeral?: boolean;
   }): Promise<LiveSession> {
     const cwd = path.resolve(options.cwd);
     if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
@@ -1736,13 +1798,19 @@ export class SessionRuntimeManager {
         403,
       );
     }
-    recordRecentWorkspace(cwd);
+    const ephemeral = options.ephemeral === true;
+    if (!ephemeral) {
+      recordRecentWorkspace(cwd);
+    }
     const live = await this.bootSession({
       cwd,
       initialModel: options.model,
       thinkingLevel: options.thinkingLevel,
+      ephemeral,
     });
-    this.notifySessionsChanged("created", live.id);
+    if (!ephemeral) {
+      this.notifySessionsChanged("created", live.id);
+    }
     return live;
   }
 
@@ -1771,6 +1839,7 @@ export class SessionRuntimeManager {
     cwd?: string;
     initialModel?: { provider: string; id: string };
     thinkingLevel?: ThinkingLevel;
+    ephemeral?: boolean;
   }): Promise<LiveSession> {
     initTheme();
     await ensurePiHttpDispatcher();
@@ -1780,6 +1849,9 @@ export class SessionRuntimeManager {
 
     if (options.sessionFile) {
       sessionManager = SessionManager.open(options.sessionFile, path.dirname(options.sessionFile));
+    } else if (options.ephemeral) {
+      const cwd = options.cwd ?? process.cwd();
+      sessionManager = SessionManager.inMemory(cwd);
     } else {
       const cwd = options.cwd ?? process.cwd();
       sessionManager = SessionManager.create(cwd);
@@ -1851,6 +1923,7 @@ export class SessionRuntimeManager {
 
     const live = new LiveSession(session, {
       onRuntimeChange: () => {
+        if (live.ephemeral) return;
         this.emitGlobal({
           type: "runtime_status",
           sessionId: live.id,
@@ -1858,6 +1931,7 @@ export class SessionRuntimeManager {
         });
       },
       onSessionsChanged: (reason) => {
+        if (live.ephemeral) return;
         this.notifySessionsChanged(reason, live.id);
       },
       onDisposeSelf: () => {
@@ -1866,10 +1940,15 @@ export class SessionRuntimeManager {
         }
       },
       onExternalDiskChange: () => {
+        if (live.ephemeral) return;
         void this.reloadExternalSession(live.id).catch(() => {});
       },
       onNewSessionFromExtension: async (parentFile, cwd, setup) => {
         try {
+          if (live.ephemeral) {
+            // Preserve anonymity if an extension requests a fresh session from inside an ephemeral chat
+            return await this.bootSession({ cwd, ephemeral: true });
+          }
           const dir = parentFile ? path.dirname(parentFile) : undefined;
           const fresh = SessionManager.create(cwd, dir);
           const freshFile = fresh.getSessionFile();

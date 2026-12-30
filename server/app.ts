@@ -183,23 +183,30 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
       }
     }
 
-    const transcript = buildSessionTranscript(manager, requestedLeafId);
+    const transcript = buildSessionTranscript(
+      manager,
+      requestedLeafId,
+      live?.getRoundDurationsMap(),
+    );
     const liveStatus = runtime.getRuntimeStatus(sessionId);
-    const summary = filePath ? readSingleSessionSummary(sessionId, filePath, liveStatus) : null;
+    const isEphemeral = Boolean(live?.ephemeral);
+    const summary =
+      !isEphemeral && filePath ? readSingleSessionSummary(sessionId, filePath, liveStatus) : null;
     const header = manager.getHeader();
     const cwd = header?.cwd ?? live?.cwd ?? "";
     const fallbackSummary = summary ?? {
       id: sessionId,
-      path: filePath,
+      path: isEphemeral ? "" : filePath,
       cwd,
       projectName: path.basename(cwd.replace(/[\\/]+$/, "")) || cwd || "Workspace",
       name: manager.getSessionName(),
-      title: manager.getSessionName() || "New conversation",
+      title: isEphemeral ? "Anonymous Chat" : manager.getSessionName() || "New conversation",
       created: header?.timestamp ?? new Date().toISOString(),
       modified: new Date().toISOString(),
       messageCount: transcript.messages.length,
       firstMessage: "(no messages)",
       archived: false,
+      ...(isEphemeral ? { ephemeral: true } : {}),
       runtime: liveStatus,
     };
 
@@ -231,6 +238,7 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
 
     return {
       session: fallbackSummary,
+      ...(isEphemeral ? { ephemeral: true } : {}),
       messages: transcript.messages,
       leafId: transcript.leafId,
       model: effectiveModel,
@@ -343,6 +351,7 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
         cwd,
         model: body.model,
         thinkingLevel: body.thinkingLevel,
+        ephemeral: body.ephemeral === true,
       });
       const detail = await buildSessionDetail(live.id);
       sendJson(res, 201, { session: detail.session, detail });
@@ -360,9 +369,12 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
         return;
       }
       if (method === "PATCH") {
+        const live = runtime.getLiveSession(sessionId);
+        if (live?.ephemeral) {
+          throw new RuntimeError("Anonymous sessions cannot be renamed or archived.", 409, "ephemeral_session");
+        }
         const body = await readJsonBody<{ name?: string; archived?: boolean }>(req);
         if (typeof body.name === "string") {
-          const live = runtime.getLiveSession(sessionId);
           if (live) {
             live.rename(body.name);
           } else {
@@ -381,15 +393,18 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
       }
       if (method === "DELETE") {
         const live = runtime.getLiveSession(sessionId);
-        const filePath = live?.sessionFile || resolveSessionFilePath(sessionId);
+        const wasEphemeral = Boolean(live?.ephemeral);
+        const filePath = !wasEphemeral ? (live?.sessionFile || resolveSessionFilePath(sessionId)) : "";
         if (live) {
           await live.stop();
           await runtime.disposeSession(sessionId);
         }
-        if (filePath && fs.existsSync(filePath)) {
+        if (!wasEphemeral && filePath && fs.existsSync(filePath)) {
           deleteSessionOnDisk(sessionId, filePath);
         }
-        runtime.notifySessionsChanged("delete", sessionId);
+        if (!wasEphemeral) {
+          runtime.notifySessionsChanged("delete", sessionId);
+        }
         sendJson(res, 200, { ok: true });
         return;
       }
@@ -526,6 +541,9 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
         newName?: string;
       }>(req);
       const live = runtime.getLiveSession(params.id);
+      if (live?.ephemeral) {
+        throw new RuntimeError("Anonymous sessions cannot be forked to disk.", 409, "ephemeral_session");
+      }
       const sourceFilePath = live?.sessionFile || resolveSessionFilePath(params.id);
       if (!sourceFilePath || !fs.existsSync(sourceFilePath)) {
         throw new RuntimeError("Session has not been saved to disk yet; send a message before forking.", 409);

@@ -59,6 +59,7 @@ export interface SessionSummary {
   firstMessage: string;
   parentSessionId?: string;
   archived: boolean;
+  ephemeral?: boolean;
   runtime: SessionRuntimeStatus;
 }
 
@@ -242,6 +243,7 @@ export interface ProjectTrustInfo {
 
 export interface SessionStreamSnapshot {
   sessionId: string;
+  ephemeral?: boolean;
   messages?: DisplayMessage[];
   leafId?: string | null;
   runtime: SessionRuntimeStatus;
@@ -259,6 +261,7 @@ export interface SessionStreamSnapshot {
 
 export interface SessionDetailResponse {
   session: SessionSummary;
+  ephemeral?: boolean;
   messages: DisplayMessage[];
   leafId: string | null;
   model: { provider: string; id: string } | null;
@@ -346,6 +349,7 @@ export interface CreateSessionPayload {
   cwd: string;
   model?: { provider: string; id: string };
   thinkingLevel?: ThinkingLevel;
+  ephemeral?: boolean;
 }
 
 export interface SessionSearchResult {

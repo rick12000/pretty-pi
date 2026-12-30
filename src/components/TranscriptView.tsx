@@ -15,6 +15,7 @@ import {
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ActiveToolExecution, DisplayMessage } from "@shared/contracts";
 import logoIcon from "../assets/logo-icon.png";
+import logoIconDark from "../assets/logo-icon-dark.png";
 import { AnsiView } from "./AnsiView";
 import { ConversationNavigator } from "./ConversationNavigator";
 import { MarkdownRenderer } from "./MarkdownRenderer";
@@ -29,6 +30,7 @@ export interface TurnAnchor {
 
 interface Props {
   sessionId: string | null;
+  ephemeral?: boolean;
   messages: DisplayMessage[];
   streamingMessage: DisplayMessage | null;
   activeTools: ActiveToolExecution[];
@@ -148,6 +150,7 @@ function CopyIconButton({ text, title = "Copy" }: { text: string; title?: string
 const UserMessageRow = memo(function UserMessageRow({
   msg,
   isRunning,
+  ephemeral,
   onRegisterEl,
   onOpenLightbox,
   onEditMessage,
@@ -156,6 +159,7 @@ const UserMessageRow = memo(function UserMessageRow({
 }: {
   msg: DisplayMessage;
   isRunning: boolean;
+  ephemeral: boolean;
   onRegisterEl: (id: string, el: HTMLDivElement | null) => void;
   onOpenLightbox: (src: string) => void;
   onEditMessage: (msg: DisplayMessage) => void;
@@ -251,14 +255,16 @@ const UserMessageRow = memo(function UserMessageRow({
                 <Pencil className="w-3.5 h-3.5" />
               </button>
             )}
-            <button
-              type="button"
-              onClick={() => onForkFromMessage(msg)}
-              title="Fork into a new conversation from here"
-              className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-            >
-              <GitFork className="w-3.5 h-3.5" />
-            </button>
+            {!ephemeral && (
+              <button
+                type="button"
+                onClick={() => onForkFromMessage(msg)}
+                title="Fork into a new conversation from here"
+                className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+              >
+                <GitFork className="w-3.5 h-3.5" />
+              </button>
+            )}
           </div>
         )}
       </div>
@@ -278,6 +284,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   msg,
   isLive,
   sessionRunning,
+  ephemeral,
   roundEndCopyText,
   roundDurationMs,
   showRoundFooter,
@@ -289,6 +296,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
   msg: DisplayMessage;
   isLive: boolean;
   sessionRunning: boolean;
+  ephemeral: boolean;
   roundEndCopyText?: string;
   roundDurationMs?: number;
   showRoundFooter: boolean;
@@ -370,15 +378,17 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
       {showRoundFooter && (
         <div className="mt-2 pt-1 flex items-center gap-1 text-[var(--text-muted)]">
           {roundEndCopyText && <CopyIconButton text={roundEndCopyText} title="Copy response" />}
-          <button
-            type="button"
-            onClick={() => onForkAtResponse(msg)}
-            title="Fork into a new conversation from this response"
-            className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
-          >
-            <GitFork className="w-3.5 h-3.5" />
-            <span>Fork</span>
-          </button>
+          {!ephemeral && (
+            <button
+              type="button"
+              onClick={() => onForkAtResponse(msg)}
+              title="Fork into a new conversation from this response"
+              className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
+            >
+              <GitFork className="w-3.5 h-3.5" />
+              <span>Fork</span>
+            </button>
+          )}
           {typeof roundDurationMs === "number" && roundDurationMs >= 0 && (
             <>
               <span className="text-[11px] opacity-60 px-0.5" aria-hidden="true">
@@ -397,6 +407,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
 
 export const TranscriptView = memo(function TranscriptView({
   sessionId,
+  ephemeral = false,
   messages,
   streamingMessage,
   activeTools,
@@ -569,16 +580,26 @@ export const TranscriptView = memo(function TranscriptView({
           {renderedMessages.length === 0 && !loading ? (
             <div className="flex-1 flex flex-col items-center justify-center text-center">
               <img
-                src={logoIcon}
-                alt="Pretty Pi"
+                src={ephemeral ? logoIconDark : logoIcon}
+                alt={ephemeral ? "Ephemeral chat" : "Pretty Pi"}
                 draggable={false}
                 className="block h-24 w-auto mx-auto object-contain mb-3 select-none"
               />
-              <h2 className="text-3xl font-semibold tracking-tight text-[var(--text-primary)] leading-tight m-0">
-                Chat with Pi
+              <h2
+                className={`text-3xl font-semibold tracking-tight leading-tight m-0 ${
+                  ephemeral ? "text-[var(--ephemeral-title)]" : "text-[var(--text-primary)]"
+                }`}
+              >
+                {ephemeral ? "Ephemeral chat" : "Chat with Pi"}
               </h2>
-              <p className="text-base text-[var(--text-secondary)] mt-1.5 max-w-md mx-auto leading-relaxed m-0">
-                What do you want to build today?
+              <p
+                className={`text-base mt-1.5 max-w-md mx-auto leading-relaxed m-0 ${
+                  ephemeral ? "text-[var(--ephemeral-subtitle)]" : "text-[var(--text-secondary)]"
+                }`}
+              >
+                {ephemeral
+                  ? "This conversation will disappear when you move on from it"
+                  : "What do you want to build today?"}
               </p>
             </div>
           ) : (
@@ -590,6 +611,7 @@ export const TranscriptView = memo(function TranscriptView({
                       key={msg.id}
                       msg={msg}
                       isRunning={isRunning}
+                      ephemeral={ephemeral}
                       onRegisterEl={registerTurnEl}
                       onOpenLightbox={setLightboxSrc}
                       onEditMessage={onEditMessage}
@@ -607,6 +629,7 @@ export const TranscriptView = memo(function TranscriptView({
                       msg={msg}
                       isLive={msg.id === streamingId}
                       sessionRunning={isRunning}
+                      ephemeral={ephemeral}
                       roundEndCopyText={roundMeta?.copyText}
                       roundDurationMs={roundMeta?.durationMs}
                       showRoundFooter={Boolean(roundMeta)}

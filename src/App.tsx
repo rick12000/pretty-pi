@@ -34,6 +34,27 @@ import {
 
 const DRAFT_STORAGE_PREFIX = "pretty-pi:draft:";
 
+function IncognitoIcon({ className = "w-[18px] h-[18px]" }: { className?: string }) {
+  return (
+    <svg
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.75"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={className}
+      aria-hidden="true"
+    >
+      <path d="M3 11h18" />
+      <path d="M5 11l1.7-5.1A2 2 0 0 1 8.6 4.5h6.8a2 2 0 0 1 1.9 1.4L19 11" />
+      <circle cx="8" cy="16.5" r="2.75" />
+      <circle cx="16" cy="16.5" r="2.75" />
+      <path d="M10.75 16.5h2.5" />
+    </svg>
+  );
+}
+
 function loadDraft(key: string): string {
   try {
     return localStorage.getItem(`${DRAFT_STORAGE_PREFIX}${key}`) ?? "";
@@ -55,6 +76,8 @@ export function App() {
   const workspace = useWorkspaceSync();
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
+  const [draftEphemeral, setDraftEphemeral] = useState(false);
+  const [ephemeralSessionId, setEphemeralSessionId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
   const [pendingModel, setPendingModel] = useState<{ provider: string; id: string } | null>(null);
@@ -70,7 +93,15 @@ export function App() {
   const hasInitializedSelectionRef = useRef(false);
   const knownSessionIdsRef = useRef<Set<string>>(new Set());
 
+  const activeEphemeralIdRef = useRef<string | null>(null);
+
   const sessionState = useSessionSync(activeSessionId, (newSessionId) => {
+    if (activeEphemeralIdRef.current) {
+      activeEphemeralIdRef.current = newSessionId;
+      setEphemeralSessionId(newSessionId);
+      setActiveSessionId(newSessionId);
+      return;
+    }
     setActiveSessionId(newSessionId);
     void workspace.refreshSessions();
   });
@@ -93,9 +124,47 @@ export function App() {
     }
   }, [workspace.settings?.theme]);
 
-  // Clear activeSessionId only if a session that was previously present in
-  // workspace.sessions disappears (e.g. deleted externally). Always start fresh
-  // page loads / new tabs on an empty new conversation.
+  const activeSessionIsEphemeral = Boolean(
+    activeSessionId && (activeSessionId === ephemeralSessionId || sessionState.ephemeral),
+  );
+  activeEphemeralIdRef.current = activeSessionIsEphemeral ? activeSessionId : null;
+
+  // Dispose an active anonymous session immediately on tab close / page unload
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      const id = activeEphemeralIdRef.current;
+      if (!id) return;
+      try {
+        void fetch(`/api/sessions/${encodeURIComponent(id)}`, {
+          method: "DELETE",
+          keepalive: true,
+        });
+      } catch {
+        // ignore
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+  }, []);
+
+  const disposeCurrentEphemeralIfAny = useCallback(() => {
+    const id = activeEphemeralIdRef.current;
+    if (!id) return;
+    activeEphemeralIdRef.current = null;
+    setEphemeralSessionId(null);
+    evictSessionDetail(id);
+    setDrafts((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, id)) return prev;
+      const next = { ...prev };
+      delete next[id];
+      return next;
+    });
+    void api.deleteSession(id).catch(() => {});
+  }, []);
+
+  // Clear activeSessionId only if a persisted session that was previously present in
+  // workspace.sessions disappears (e.g. deleted externally). Ephemeral sessions never
+  // appear in workspace.sessions, so never auto-clear them here.
   useEffect(() => {
     if (workspace.loading) return;
     const currentIds = new Set(workspace.sessions.map((s) => s.id));
@@ -108,6 +177,7 @@ export function App() {
 
     if (
       activeSessionId &&
+      activeSessionId !== activeEphemeralIdRef.current &&
       knownSessionIdsRef.current.has(activeSessionId) &&
       !currentIds.has(activeSessionId)
     ) {
@@ -136,32 +206,85 @@ export function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const draftKey = activeSessionId ?? "__new__";
-  const currentDraft =
-    Object.prototype.hasOwnProperty.call(drafts, draftKey) ? drafts[draftKey] : loadDraft(draftKey);
+  const draftKey = activeSessionId ?? (draftEphemeral ? "__ephemeral__" : "__new__");
+  const isDraftPersistenceBlocked = activeSessionId ? activeSessionIsEphemeral : draftEphemeral;
+  const currentDraft = Object.prototype.hasOwnProperty.call(drafts, draftKey)
+    ? drafts[draftKey]
+    : isDraftPersistenceBlocked
+      ? ""
+      : loadDraft(draftKey);
 
   const setCurrentDraft = useCallback(
     (value: string) => {
       setDrafts((prev) => ({ ...prev, [draftKey]: value }));
-      saveDraft(draftKey, value);
+      if (!isDraftPersistenceBlocked) {
+        saveDraft(draftKey, value);
+      }
     },
-    [draftKey],
+    [draftKey, isDraftPersistenceBlocked],
   );
 
-  // Draft-first New Conversation: opens a clean fresh chat UI in the selected
-  // new-conversation workspace without creating a backend session or sidebar row
-  // until the first message is actually sent.
-  const handleStartNewConversation = useCallback((cwd?: string) => {
-    setUiError(null);
-    setActiveSessionId(null);
-    if (cwd) setNewSessionCwd(cwd);
-    requestAnimationFrame(() => composerTextareaRef.current?.focus());
-  }, []);
+  // Draft-first New Conversation: if leaving an active anonymous session, terminate it
+  // immediately and wipe its state. If already in an empty draft, stay in it and keep focus.
+  const handleStartNewConversation = useCallback(
+    (cwd?: string) => {
+      setUiError(null);
+      if (activeEphemeralIdRef.current) {
+        disposeCurrentEphemeralIfAny();
+      }
+      setDraftEphemeral(false);
+      setDrafts((prev) => {
+        if (!Object.prototype.hasOwnProperty.call(prev, "__ephemeral__")) return prev;
+        const next = { ...prev };
+        delete next.__ephemeral__;
+        return next;
+      });
+      setActiveSessionId(null);
+      if (cwd) setNewSessionCwd(cwd);
+      requestAnimationFrame(() => composerTextareaRef.current?.focus());
+    },
+    [disposeCurrentEphemeralIfAny],
+  );
 
-  const handleSelectSession = useCallback((id: string) => {
+  const handleToggleIncognito = useCallback(() => {
     setUiError(null);
-    setActiveSessionId(id);
-  }, []);
+    const inEphemeralMode = activeSessionId ? activeSessionIsEphemeral : draftEphemeral;
+    setDrafts((prev) => {
+      if (!Object.prototype.hasOwnProperty.call(prev, "__ephemeral__")) return prev;
+      const next = { ...prev };
+      delete next.__ephemeral__;
+      return next;
+    });
+    if (inEphemeralMode) {
+      if (activeEphemeralIdRef.current) {
+        disposeCurrentEphemeralIfAny();
+      }
+      setDraftEphemeral(false);
+      setActiveSessionId(null);
+    } else {
+      setDraftEphemeral(true);
+      setActiveSessionId(null);
+    }
+    requestAnimationFrame(() => composerTextareaRef.current?.focus());
+  }, [activeSessionId, activeSessionIsEphemeral, draftEphemeral, disposeCurrentEphemeralIfAny]);
+
+  const handleSelectSession = useCallback(
+    (id: string) => {
+      setUiError(null);
+      if (activeEphemeralIdRef.current && activeEphemeralIdRef.current !== id) {
+        disposeCurrentEphemeralIfAny();
+      }
+      setDraftEphemeral(false);
+      setDrafts((prev) => {
+        if (!Object.prototype.hasOwnProperty.call(prev, "__ephemeral__")) return prev;
+        const next = { ...prev };
+        delete next.__ephemeral__;
+        return next;
+      });
+      setActiveSessionId(id);
+    },
+    [disposeCurrentEphemeralIfAny],
+  );
 
   const handleOpenDirectoryPicker = useCallback(() => setDirPickerOpen(true), []);
   const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
@@ -212,16 +335,20 @@ export function App() {
       let optimisticId: string | null = null;
       if (!targetId) {
         const targetCwd = newSessionCwd || workspace.settings?.defaultCwd || "";
+        const isEphemeral = draftEphemeral;
         const created = await api.createSession({
           cwd: targetCwd,
           ...(pendingModel ? { model: pendingModel } : {}),
           ...(pendingThinking ? { thinkingLevel: pendingThinking } : {}),
+          ...(isEphemeral ? { ephemeral: true } : {}),
         });
         targetId = created.session.id;
         createdFresh = true;
 
         const nowIso = new Date().toISOString();
-        const singleLineTitle = (trimmed || "New conversation").replace(/\s+/g, " ");
+        const singleLineTitle = isEphemeral
+          ? "Anonymous Chat"
+          : (trimmed || "New conversation").replace(/\s+/g, " ");
         const optimisticTitle =
           singleLineTitle.length > 72 ? `${singleLineTitle.slice(0, 71)}…` : singleLineTitle;
         const optimisticRuntime = {
@@ -233,9 +360,10 @@ export function App() {
         const optimisticSummary: SessionSummary = {
           ...created.session,
           title: optimisticTitle,
-          firstMessage: trimmed || "(image attachment)",
+          firstMessage: isEphemeral ? "(anonymous)" : trimmed || "(image attachment)",
           modified: nowIso,
           messageCount: shouldShowOptimistic ? 1 : 0,
+          ...(isEphemeral ? { ephemeral: true } : {}),
           runtime: optimisticRuntime,
         };
 
@@ -257,19 +385,26 @@ export function App() {
 
         const seededDetail: SessionDetailResponse = {
           ...created.detail,
+          ...(isEphemeral ? { ephemeral: true } : {}),
           session: optimisticSummary,
           messages: seededMessages,
           runtimeSnapshot: {
             ...created.detail.runtimeSnapshot,
+            ...(isEphemeral ? { ephemeral: true } : {}),
             messages: seededMessages,
             runtime: optimisticRuntime,
           },
         };
 
-        // Pre-seed both sidebar list and session detail cache so transitioning into
-        // the newly started conversation is immediate and never flickers back to draft.
-        workspace.upsertSession(optimisticSummary);
-        seedSessionDetail(targetId, seededDetail);
+        // Persisted chats appear immediately in sidebar & LRU cache.
+        // Anonymous chats MUST stay out of both sidebar and client cache.
+        if (isEphemeral) {
+          activeEphemeralIdRef.current = targetId;
+          setEphemeralSessionId(targetId);
+        } else {
+          workspace.upsertSession(optimisticSummary);
+          seedSessionDetail(targetId, seededDetail);
+        }
         setActiveSessionId(targetId);
       } else if (shouldShowOptimistic) {
         optimisticId = sessionState.addOptimisticUserMessage(text, images);
@@ -289,6 +424,8 @@ export function App() {
       } catch (err) {
         if (createdFresh) {
           evictSessionDetail(targetId);
+          setEphemeralSessionId(null);
+          activeEphemeralIdRef.current = null;
           setActiveSessionId(null);
           void api.deleteSession(targetId).finally(() => void workspace.refreshSessions());
         } else if (optimisticId) {
@@ -301,9 +438,11 @@ export function App() {
     },
     [
       activeSessionId,
+      draftEphemeral,
       newSessionCwd,
       workspace.settings?.defaultCwd,
       workspace.upsertSession,
+      workspace.refreshSessions,
       sessionState,
       pendingModel,
       pendingThinking,
@@ -500,6 +639,27 @@ export function App() {
           </button>
         )}
 
+        {/* Top-right Incognito / Ephemeral Chat Trigger */}
+        {(() => {
+          const isEphemeralView = activeSessionId ? activeSessionIsEphemeral : draftEphemeral;
+          return (
+            <button
+              type="button"
+              onClick={handleToggleIncognito}
+              aria-pressed={isEphemeralView}
+              title={isEphemeralView ? "Exit ephemeral chat" : "Start ephemeral chat"}
+              aria-label={isEphemeralView ? "Exit ephemeral chat" : "Start ephemeral chat"}
+              className={`absolute top-3 right-3 z-30 p-1.5 rounded-lg border transition-colors ${
+                isEphemeralView
+                  ? "bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  : "bg-transparent border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              }`}
+            >
+              <IncognitoIcon className="w-[18px] h-[18px]" />
+            </button>
+          );
+        })()}
+
         {/* Project Trust Banner (when workspace has untrusted .pi/ resources) */}
         {sessionState.projectTrust &&
           sessionState.projectTrust.requiresTrust &&
@@ -545,6 +705,7 @@ export function App() {
         <div className="flex-1 min-h-0 flex">
           <TranscriptView
             sessionId={activeSessionId}
+            ephemeral={activeSessionId ? activeSessionIsEphemeral : draftEphemeral}
             messages={sessionState.messages}
             streamingMessage={sessionState.streamingMessage}
             activeTools={sessionState.activeTools}

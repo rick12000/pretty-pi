@@ -32,6 +32,8 @@ html.dark {
   --diff-add-text: #6ee7b7;
   --diff-del-bg: rgba(239, 68, 68, 0.12);
   --diff-del-text: #fca5a5;
+  --ephemeral-title: #828b99;
+  --ephemeral-subtitle: #5d6675;
   --shadow-popover: 0 12px 36px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--border-strong);
 }
 
@@ -66,12 +68,15 @@ html.light {
   --diff-add-text: #065f46;
   --diff-del-bg: rgba(220, 38, 38, 0.1);
   --diff-del-text: #991b1b;
+  --ephemeral-title: #2f3540;
+  --ephemeral-subtitle: #5f6877;
   --shadow-popover: 0 10px 30px rgba(15, 23, 42, 0.14), 0 0 0 1px var(--border-strong);
 }
 
 * {
   box-sizing: border-box;
 }
+
 
 html,
 body,

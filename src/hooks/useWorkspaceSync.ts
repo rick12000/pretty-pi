@@ -172,6 +172,7 @@ export function useWorkspaceSync(): WorkspaceState {
 
 export interface ActiveSessionState {
   detail: SessionDetailResponse | null;
+  ephemeral: boolean;
   messages: DisplayMessage[];
   leafId: string | null;
   runtime: SessionRuntimeStatus;
@@ -202,6 +203,11 @@ const sessionDetailCache = new Map<string, SessionDetailResponse>();
 const MAX_DETAIL_CACHE = 15;
 
 function cacheSessionDetail(id: string, detail: SessionDetailResponse): void {
+  // Security invariant: never store ephemeral / anonymous conversations in the client LRU cache
+  if (detail.ephemeral || detail.session.ephemeral) {
+    sessionDetailCache.delete(id);
+    return;
+  }
   sessionDetailCache.delete(id);
   sessionDetailCache.set(id, detail);
   if (sessionDetailCache.size > MAX_DETAIL_CACHE) {
@@ -215,7 +221,7 @@ function patchCachedDetail(
   updater: (prev: SessionDetailResponse) => SessionDetailResponse,
 ): void {
   const existing = sessionDetailCache.get(id);
-  if (!existing) return;
+  if (!existing || existing.ephemeral || existing.session.ephemeral) return;
   cacheSessionDetail(id, updater(existing));
 }
 
@@ -232,6 +238,7 @@ export function useSessionSync(
   onSessionReplaced?: (newSessionId: string) => void,
 ): ActiveSessionState {
   const [detail, setDetail] = useState<SessionDetailResponse | null>(null);
+  const [ephemeral, setEphemeral] = useState(false);
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [leafId, setLeafId] = useState<string | null>(null);
   const [runtime, setRuntime] = useState<SessionRuntimeStatus>(IDLE_STATUS);
@@ -254,6 +261,7 @@ export function useSessionSync(
 
   const applyDetail = useCallback((res: SessionDetailResponse) => {
     setDetail(res);
+    setEphemeral(Boolean(res.ephemeral || res.session.ephemeral));
     setMessages(res.messages);
     setLeafId(res.leafId);
     setModel(res.model);
@@ -278,6 +286,7 @@ export function useSessionSync(
         const res = await api.getSession(sessionId, requestedLeaf);
         cacheSessionDetail(sessionId, res);
         setDetail(res);
+        setEphemeral(Boolean(res.ephemeral || res.session.ephemeral));
         setMessages(res.messages);
         setLeafId(res.leafId);
         setProjectTrust(res.projectTrust);
@@ -347,6 +356,7 @@ export function useSessionSync(
   useEffect(() => {
     if (!sessionId) {
       setDetail(null);
+      setEphemeral(false);
       setMessages([]);
       setLeafId(null);
       setModel(null);
@@ -431,6 +441,7 @@ export function useSessionSync(
               });
             }
             if (s.leafId !== undefined) setLeafId(s.leafId);
+            if (s.ephemeral) setEphemeral(true);
             setRuntime((prev) => {
               if (
                 s.runtime.state === "idle" &&
@@ -452,8 +463,8 @@ export function useSessionSync(
             if (s.model) setModel(s.model);
             setThinkingLevel(s.thinkingLevel);
             setContextUsage(s.contextUsage);
-            // Keep LRU detail cache up-to-date so switching away and back never flashes stale messages
-            if (Array.isArray(s.messages) && s.messages.length > 0) {
+            // Keep LRU detail cache up-to-date for persisted sessions only
+            if (!s.ephemeral && Array.isArray(s.messages) && s.messages.length > 0) {
               patchCachedDetail(sessionId, (prev) => ({
                 ...prev,
                 messages: s.messages!,
@@ -591,6 +602,7 @@ export function useSessionSync(
 
   return {
     detail,
+    ephemeral,
     messages,
     leafId,
     runtime,
