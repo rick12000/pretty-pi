@@ -211,12 +211,15 @@ export function SettingsModal({
                     </span>
                   </div>
                 )}
-                {integrations.compactionModel && (
-                  <div className="flex items-center justify-between">
-                    <span className="text-[var(--text-muted)]">Compaction Model</span>
-                    <span className="font-mono">{integrations.compactionModel}</span>
-                  </div>
-                )}
+                {integrations.capabilities.compactionModel.available &&
+                  integrations.capabilities.compactionModel.model && (
+                    <div className="flex items-center justify-between">
+                      <span className="text-[var(--text-muted)]">Compaction Model</span>
+                      <span className="font-mono">
+                        {integrations.capabilities.compactionModel.model}
+                      </span>
+                    </div>
+                  )}
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -225,11 +228,15 @@ export function SettingsModal({
                     Local Extensions ({integrations.localExtensions.length})
                   </div>
                   <div className="rounded-xl border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)]">
-                    {integrations.localExtensions.map((ext) => (
-                      <div key={ext.path} className="px-3 py-1.5 font-mono text-[11px] truncate">
-                        {ext.name}
-                      </div>
-                    ))}
+                    {integrations.localExtensions.length === 0 ? (
+                      <div className="px-3 py-2 text-[var(--text-muted)]">None installed</div>
+                    ) : (
+                      integrations.localExtensions.map((ext) => (
+                        <div key={ext.path} className="px-3 py-1.5 font-mono text-[11px] truncate">
+                          {ext.name}
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
                 <div>
@@ -237,11 +244,15 @@ export function SettingsModal({
                     Pi Packages ({integrations.packages.length})
                   </div>
                   <div className="rounded-xl border border-[var(--border-subtle)] divide-y divide-[var(--border-subtle)]">
-                    {integrations.packages.map((pkg) => (
-                      <div key={pkg} className="px-3 py-1.5 font-mono text-[11px] truncate">
-                        {pkg}
-                      </div>
-                    ))}
+                    {integrations.packages.length === 0 ? (
+                      <div className="px-3 py-2 text-[var(--text-muted)]">None installed</div>
+                    ) : (
+                      integrations.packages.map((pkg) => (
+                        <div key={pkg} className="px-3 py-1.5 font-mono text-[11px] truncate">
+                          {pkg}
+                        </div>
+                      ))
+                    )}
                   </div>
                 </div>
               </div>
@@ -250,16 +261,20 @@ export function SettingsModal({
                 <div className="font-medium text-[var(--text-primary)] mb-1.5">
                   Skills ({integrations.skills.length})
                 </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {integrations.skills.map((s) => (
-                    <span
-                      key={s.path}
-                      className="px-2 py-1 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--text-secondary)]"
-                    >
-                      {s.name}
-                    </span>
-                  ))}
-                </div>
+                {integrations.skills.length === 0 ? (
+                  <div className="text-[var(--text-muted)]">None installed</div>
+                ) : (
+                  <div className="flex flex-wrap gap-1.5">
+                    {integrations.skills.map((s) => (
+                      <span
+                        key={s.path}
+                        className="px-2 py-1 rounded-md bg-[var(--bg-canvas)] border border-[var(--border-subtle)] font-mono text-[11px] text-[var(--text-secondary)]"
+                      >
+                        {s.name}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
 
               <div>

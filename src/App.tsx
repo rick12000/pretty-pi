@@ -339,7 +339,8 @@ export function App() {
       if (!targetId) {
         const targetCwd = newSessionCwd || workspace.settings?.defaultCwd || "";
         const isEphemeral = draftEphemeral;
-        const isNoWebAccess = draftNoWebAccess;
+        const isNoWebAccess =
+          Boolean(workspace.capabilities?.webAccessControl.available) && draftNoWebAccess;
         const created = await api.createSession({
           cwd: targetCwd,
           ...(pendingModel ? { model: pendingModel } : {}),
@@ -445,6 +446,7 @@ export function App() {
       activeSessionId,
       draftEphemeral,
       draftNoWebAccess,
+      workspace.capabilities?.webAccessControl.available,
       newSessionCwd,
       workspace.settings?.defaultCwd,
       workspace.upsertSession,
@@ -771,6 +773,9 @@ export function App() {
               sessionTokens={sessionTokens}
               runtime={sessionState.runtime}
               queuedPrompts={sessionState.queuedPrompts}
+              webAccessControlAvailable={Boolean(
+                workspace.capabilities?.webAccessControl.available,
+              )}
               noWebAccess={activeSessionId ? sessionState.noWebAccess : draftNoWebAccess}
               onToggleNoWebAccess={() => setDraftNoWebAccess((v) => !v)}
               defaultRunningBehavior={workspace.settings?.defaultRunningBehavior ?? "queue"}

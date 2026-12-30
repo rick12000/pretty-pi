@@ -317,12 +317,29 @@ export interface AppSettings {
   favoriteModels: string[];
 }
 
+/**
+ * Optional, non-base-Pi capabilities detected on the user's local harness.
+ * Native Pi SDK features are intentionally NOT gated here — only personal
+ * extensions and community packages that may be absent on another machine.
+ */
+export interface HarnessCapabilities {
+  webAccessControl: {
+    available: boolean;
+    hasExtension: boolean;
+    packages: string[];
+  };
+  compactionModel: {
+    available: boolean;
+    model?: string;
+  };
+}
+
 export interface IntegrationsOverview {
   agentDir: string;
   piVersion: string;
   defaultProvider?: string;
   defaultModel?: string;
-  compactionModel?: string;
+  capabilities: HarnessCapabilities;
   localExtensions: Array<{ name: string; path: string }>;
   packages: string[];
   skills: Array<{ name: string; path: string }>;

@@ -8,6 +8,7 @@ import type {
   ThinkingLevel,
 } from "../shared/contracts.js";
 import { THINKING_LEVELS } from "../shared/contracts.js";
+import { detectHarnessCapabilities } from "./harness-capabilities.js";
 import { isLoopbackUrl, listTrustedProjects } from "./security.js";
 
 interface RawModelsFile {
@@ -33,7 +34,6 @@ interface RawPiSettings {
   defaultModel?: string;
   defaultThinkingLevel?: string;
   modelThinkingLevels?: Record<string, string>;
-  compactionModel?: { model?: string } | false;
   packages?: string[];
 }
 
@@ -192,17 +192,14 @@ export function getIntegrationsOverview(agentDir = getAgentDir()): IntegrationsO
     walkSkills(skillsDir);
   }
 
-  const compactionModel =
-    piSettings.compactionModel && typeof piSettings.compactionModel === "object"
-      ? piSettings.compactionModel.model
-      : undefined;
+  const capabilities = detectHarnessCapabilities(agentDir);
 
   return {
     agentDir,
     piVersion: PI_VERSION,
     defaultProvider: piSettings.defaultProvider,
     defaultModel: piSettings.defaultModel,
-    compactionModel,
+    capabilities,
     localExtensions: localExtensions.sort((a, b) => a.name.localeCompare(b.name)),
     packages: Array.isArray(piSettings.packages) ? piSettings.packages : [],
     skills: skills.sort((a, b) => a.name.localeCompare(b.name)),

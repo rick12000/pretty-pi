@@ -9,6 +9,7 @@ import type {
   ExtensionUiRequest,
   ExtensionWidgetItem,
   GlobalStreamEvent,
+  HarnessCapabilities,
   ImageAttachmentInput,
   LocalModelInfo,
   ProjectTrustInfo,
@@ -35,6 +36,7 @@ export interface WorkspaceState {
   defaultModel: { provider: string; id: string; thinkingLevel: ThinkingLevel } | null;
   settings: AppSettings | null;
   recentWorkspaces: string[];
+  capabilities: HarnessCapabilities | null;
   loading: boolean;
   refreshSessions: () => Promise<void>;
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>;
@@ -51,6 +53,7 @@ export function useWorkspaceSync(): WorkspaceState {
   } | null>(null);
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [recentWorkspaces, setRecentWorkspaces] = useState<string[]>([]);
+  const [capabilities, setCapabilities] = useState<HarnessCapabilities | null>(null);
   const [loading, setLoading] = useState(true);
 
   const refreshSessions = useCallback(async () => {
@@ -84,6 +87,7 @@ export function useWorkspaceSync(): WorkspaceState {
         setDefaultModel(mRes.defaultModel);
         setSettings(cfgRes.settings);
         setRecentWorkspaces(cfgRes.recentWorkspaces);
+        setCapabilities(cfgRes.capabilities);
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -163,6 +167,7 @@ export function useWorkspaceSync(): WorkspaceState {
     defaultModel,
     settings,
     recentWorkspaces,
+    capabilities,
     loading,
     refreshSessions,
     updateSettings,

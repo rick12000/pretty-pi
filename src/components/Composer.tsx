@@ -79,6 +79,7 @@ interface Props {
   sessionTokens: SessionTokenTotals;
   runtime: SessionRuntimeStatus;
   queuedPrompts: QueuedPromptItem[];
+  webAccessControlAvailable: boolean;
   noWebAccess: boolean;
   onToggleNoWebAccess?: () => void;
   defaultRunningBehavior: RunningSendBehavior;
@@ -124,6 +125,7 @@ export function Composer({
   sessionTokens,
   runtime,
   queuedPrompts,
+  webAccessControlAvailable,
   noWebAccess,
   onToggleNoWebAccess,
   defaultRunningBehavior,
@@ -876,54 +878,55 @@ export function Composer({
               )}
             </div>
 
-            {/* Web Access / Subagents Control
+            {/* Web Access / Subagents Control (optional — only rendered when withdrawable packages exist)
                 - Draft (!sessionId): interactive toggle (chosen once before starting)
                 - Active/stored session (sessionId): visually locked to that session's state */}
-            {!sessionId ? (
-              <button
-                type="button"
-                onClick={() => onToggleNoWebAccess?.()}
-                aria-pressed={noWebAccess}
-                aria-label={
-                  noWebAccess
-                    ? "Web tools disabled for new chat (click to enable)"
-                    : "Web tools enabled for new chat (click to disable)"
-                }
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors shrink-0 ${
-                  noWebAccess
-                    ? "bg-[var(--steer-soft)] border-[var(--steer)]/40 text-[var(--steer)] hover:opacity-90"
-                    : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                }`}
-              >
-                {noWebAccess ? (
-                  <GlobeOffIcon className="w-3 h-3 shrink-0" />
-                ) : (
-                  <Globe className="w-3 h-3 shrink-0" />
-                )}
-                <span>{noWebAccess ? "No web" : "Web"}</span>
-              </button>
-            ) : (
-              <span
-                aria-label={
-                  noWebAccess
-                    ? "Web tools disabled and locked for this conversation"
-                    : "Web tools enabled and locked for this conversation"
-                }
-                className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border cursor-default select-none shrink-0 ${
-                  noWebAccess
-                    ? "bg-[var(--steer-soft)]/70 border-[var(--steer)]/30 text-[var(--steer)]/90"
-                    : "border-[var(--border-subtle)]/70 text-[var(--text-muted)]/85"
-                }`}
-              >
-                {noWebAccess ? (
-                  <GlobeOffIcon className="w-3 h-3 shrink-0" />
-                ) : (
-                  <Globe className="w-3 h-3 shrink-0" />
-                )}
-                <span>{noWebAccess ? "No web" : "Web"}</span>
-                <Lock className="w-2.5 h-2.5 opacity-70 shrink-0" />
-              </span>
-            )}
+            {webAccessControlAvailable &&
+              (!sessionId ? (
+                <button
+                  type="button"
+                  onClick={() => onToggleNoWebAccess?.()}
+                  aria-pressed={noWebAccess}
+                  aria-label={
+                    noWebAccess
+                      ? "Web tools disabled for new chat (click to enable)"
+                      : "Web tools enabled for new chat (click to disable)"
+                  }
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors shrink-0 ${
+                    noWebAccess
+                      ? "bg-[var(--steer-soft)] border-[var(--steer)]/40 text-[var(--steer)] hover:opacity-90"
+                      : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  {noWebAccess ? (
+                    <GlobeOffIcon className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <Globe className="w-3 h-3 shrink-0" />
+                  )}
+                  <span>{noWebAccess ? "No web" : "Web"}</span>
+                </button>
+              ) : (
+                <span
+                  aria-label={
+                    noWebAccess
+                      ? "Web tools disabled and locked for this conversation"
+                      : "Web tools enabled and locked for this conversation"
+                  }
+                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border cursor-default select-none shrink-0 ${
+                    noWebAccess
+                      ? "bg-[var(--steer-soft)]/70 border-[var(--steer)]/30 text-[var(--steer)]/90"
+                      : "border-[var(--border-subtle)]/70 text-[var(--text-muted)]/85"
+                  }`}
+                >
+                  {noWebAccess ? (
+                    <GlobeOffIcon className="w-3 h-3 shrink-0" />
+                  ) : (
+                    <Globe className="w-3 h-3 shrink-0" />
+                  )}
+                  <span>{noWebAccess ? "No web" : "Web"}</span>
+                  <Lock className="w-2.5 h-2.5 opacity-70 shrink-0" />
+                </span>
+              ))}
 
             {/* Context Usage & Session Token Details Hover Popover */}
             {(contextUsage || sessionTokens.total > 0) && (() => {

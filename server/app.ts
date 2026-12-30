@@ -10,6 +10,7 @@ import type {
   SessionDetailResponse,
   ThinkingLevel,
 } from "../shared/contracts.js";
+import { detectHarnessCapabilities } from "./harness-capabilities.js";
 import {
   getDefaultLocalModel,
   getIntegrationsOverview,
@@ -293,11 +294,12 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
       return;
     }
 
-    // 4. Settings
+    // 4. Settings (+ detected optional harness capabilities in one round trip)
     if (method === "GET" && pathname === "/api/settings") {
       sendJson(res, 200, {
         settings: getAppSettings(),
         recentWorkspaces: getRecentWorkspaces(),
+        capabilities: detectHarnessCapabilities(),
       });
       return;
     }

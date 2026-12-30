@@ -5,6 +5,7 @@ import type {
   DirectoryEntryItem,
   ExtensionUiResponse,
   FileSuggestionItem,
+  HarnessCapabilities,
   IntegrationsOverview,
   LocalModelInfo,
   ProjectTrustInfo,
@@ -50,7 +51,11 @@ export const api = {
     }>("/api/models"),
 
   getSettings: () =>
-    fetchJson<{ settings: AppSettings; recentWorkspaces: string[] }>("/api/settings"),
+    fetchJson<{
+      settings: AppSettings;
+      recentWorkspaces: string[];
+      capabilities: HarnessCapabilities;
+    }>("/api/settings"),
 
   updateSettings: (patch: Partial<AppSettings>) =>
     fetchJson<{ settings: AppSettings }>("/api/settings", {

@@ -11,7 +11,6 @@ import {
   SettingsManager,
   type AgentSession,
   type AgentSessionEvent,
-  type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type {
   ActiveToolExecution,
@@ -34,6 +33,7 @@ import type {
 import { THINKING_LEVELS } from "../shared/contracts.js";
 import { applyAssistantDelta } from "../shared/streaming-reducer.js";
 import { ExtensionUiHost } from "./extension-ui-host.js";
+import { buildWebAccessOverrides, detectHarnessCapabilities } from "./harness-capabilities.js";
 import { ensurePiHttpDispatcher } from "./http-dispatcher.js";
 import {
   getDefaultLocalModel,
@@ -53,36 +53,6 @@ import { getAppSettings, recordRecentWorkspace, saveRoundDuration } from "./sett
 const MESSAGE_UPDATE_COALESCE_MS = 33;
 const TOOL_UPDATE_COALESCE_MS = 150;
 const REQUEST_ID_TTL_MS = 60_000;
-const NO_WEB_ACCESS_PACKAGE_PATTERNS = [/pi-web-access/, /pi-subagents/];
-
-/**
- * Mirrors `~/.pi/agent/extensions/no-web-access.ts` per-session using Pi's
- * documented `exposure: "hidden"` customTool override — without mutating
- * `process.env.PI_WEB_ACCESS`, which would otherwise poison other concurrent
- * sessions in this long-lived backend process.
- */
-function buildNoWebAccessOverrides(
-  services: Awaited<ReturnType<typeof createAgentSessionServices>>,
-): ToolDefinition[] {
-  const overrides: ToolDefinition[] = [];
-  const extResult = services.resourceLoader.getExtensions();
-  for (const ext of extResult.extensions) {
-    if (!NO_WEB_ACCESS_PACKAGE_PATTERNS.some((p) => p.test(ext.path))) continue;
-    for (const [name, reg] of ext.tools) {
-      overrides.push({
-        name,
-        label: `${name} (disabled)`,
-        description: "Disabled for this session (no-web-access).",
-        parameters: reg.definition.parameters,
-        exposure: "hidden",
-        async execute() {
-          throw new Error(`Tool ${name} is disabled for this session (no-web-access).`);
-        },
-      });
-    }
-  }
-  return overrides;
-}
 
 export class RuntimeError extends Error {
   constructor(
@@ -1885,6 +1855,7 @@ export class SessionRuntimeManager {
     await ensurePiHttpDispatcher();
 
     const agentDir = getAgentDir();
+    const capabilities = detectHarnessCapabilities(agentDir);
     let sessionManager: SessionManager;
 
     if (options.sessionFile) {
@@ -1897,11 +1868,16 @@ export class SessionRuntimeManager {
       sessionManager = SessionManager.create(cwd);
     }
 
-    if (!options.sessionFile && options.noWebAccess) {
+    if (
+      !options.sessionFile &&
+      options.noWebAccess &&
+      capabilities.webAccessControl.available
+    ) {
       sessionManager.appendCustomEntry(NO_WEB_ACCESS_CUSTOM_TYPE, { disabled: true });
     }
 
-    const effectiveNoWebAccess = readNoWebAccessFlag(sessionManager);
+    const effectiveNoWebAccess =
+      capabilities.webAccessControl.available && readNoWebAccessFlag(sessionManager);
 
     const sessionCwd = sessionManager.getCwd();
     const trustInfo = getProjectTrustInfo(sessionCwd, agentDir);
@@ -1960,7 +1936,7 @@ export class SessionRuntimeManager {
     const defModel = getDefaultLocalModel(agentDir);
     const thinkingLevel = options.thinkingLevel ?? savedThinking ?? defModel?.thinkingLevel ?? "low";
 
-    const customTools = effectiveNoWebAccess ? buildNoWebAccessOverrides(services) : undefined;
+    const customTools = effectiveNoWebAccess ? buildWebAccessOverrides(services) : undefined;
     const { session } = await createAgentSessionFromServices({
       services,
       sessionManager,
