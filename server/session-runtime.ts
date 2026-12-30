@@ -33,7 +33,11 @@ import type {
 import { THINKING_LEVELS } from "../shared/contracts.js";
 import { applyAssistantDelta } from "../shared/streaming-reducer.js";
 import { ExtensionUiHost } from "./extension-ui-host.js";
-import { buildWebAccessOverrides, detectHarnessCapabilities } from "./harness-capabilities.js";
+import {
+  buildWebAccessOverrides,
+  detectHarnessCapabilities,
+  disableCommandGateForSession,
+} from "./harness-capabilities.js";
 import { ensurePiHttpDispatcher } from "./http-dispatcher.js";
 import {
   getDefaultLocalModel,
@@ -43,8 +47,10 @@ import { getProjectTrustInfo, projectTrustReloadOptions } from "./security.js";
 import {
   buildSessionTranscript,
   invalidateSessionFileCache,
+  NO_COMMAND_GATE_CUSTOM_TYPE,
   NO_WEB_ACCESS_CUSTOM_TYPE,
   normalizeRawMessageToDisplay,
+  readNoCommandGateFlag,
   readNoWebAccessFlag,
   resolveSessionFilePath,
 } from "./session-store.js";
@@ -235,6 +241,7 @@ export class LiveSession {
   readonly ui: ExtensionUiHost;
   readonly ephemeral: boolean;
   readonly noWebAccess: boolean;
+  readonly noCommandGate: boolean;
   private ephemeralRoundDurations = new Map<string, number>();
   private ephemeralDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Set<SessionListener>();
@@ -308,6 +315,7 @@ export class LiveSession {
 
     this.ephemeral = !this.session.sessionManager.isPersisted();
     this.noWebAccess = readNoWebAccessFlag(this.session.sessionManager);
+    this.noCommandGate = readNoCommandGateFlag(this.session.sessionManager);
     this.unsubscribeSdk = this.session.subscribe((event) => this.handleSdkEvent(event));
     if (!this.ephemeral) {
       this.syncDiskWatermark();
@@ -396,6 +404,7 @@ export class LiveSession {
       sessionId: this.id,
       ...(this.ephemeral ? { ephemeral: true } : {}),
       ...(this.noWebAccess ? { noWebAccess: true } : {}),
+      ...(this.noCommandGate ? { noCommandGate: true } : {}),
       messages: transcript.messages,
       leafId: transcript.leafId,
       runtime: this.getRuntimeStatus(),
@@ -1794,6 +1803,7 @@ export class SessionRuntimeManager {
     thinkingLevel?: ThinkingLevel;
     ephemeral?: boolean;
     noWebAccess?: boolean;
+    noCommandGate?: boolean;
   }): Promise<LiveSession> {
     const cwd = path.resolve(options.cwd);
     if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
@@ -1807,6 +1817,7 @@ export class SessionRuntimeManager {
     }
     const ephemeral = options.ephemeral === true;
     const noWebAccess = options.noWebAccess !== false;
+    const noCommandGate = options.noCommandGate === true;
     if (!ephemeral) {
       recordRecentWorkspace(cwd);
     }
@@ -1816,6 +1827,7 @@ export class SessionRuntimeManager {
       thinkingLevel: options.thinkingLevel,
       ephemeral,
       noWebAccess,
+      noCommandGate,
     });
     if (!ephemeral) {
       this.notifySessionsChanged("created", live.id);
@@ -1850,6 +1862,7 @@ export class SessionRuntimeManager {
     thinkingLevel?: ThinkingLevel;
     ephemeral?: boolean;
     noWebAccess?: boolean;
+    noCommandGate?: boolean;
   }): Promise<LiveSession> {
     initTheme();
     await ensurePiHttpDispatcher();
@@ -1875,9 +1888,18 @@ export class SessionRuntimeManager {
     ) {
       sessionManager.appendCustomEntry(NO_WEB_ACCESS_CUSTOM_TYPE, { disabled: true });
     }
+    if (
+      !options.sessionFile &&
+      options.noCommandGate &&
+      capabilities.commandGate.available
+    ) {
+      sessionManager.appendCustomEntry(NO_COMMAND_GATE_CUSTOM_TYPE, { disabled: true });
+    }
 
     const effectiveNoWebAccess =
       capabilities.webAccessControl.available && readNoWebAccessFlag(sessionManager);
+    const effectiveNoCommandGate =
+      capabilities.commandGate.available && readNoCommandGateFlag(sessionManager);
 
     const sessionCwd = sessionManager.getCwd();
     const trustInfo = getProjectTrustInfo(sessionCwd, agentDir);
@@ -1892,6 +1914,10 @@ export class SessionRuntimeManager {
       settingsManager,
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });
+
+    if (effectiveNoCommandGate) {
+      disableCommandGateForSession(services);
+    }
 
     // Resolve an allowed local model (never fall back to a cloud provider)
     let chosenModel = options.initialModel
@@ -1970,11 +1996,12 @@ export class SessionRuntimeManager {
       onNewSessionFromExtension: async (parentFile, cwd, setup) => {
         try {
           if (live.ephemeral) {
-            // Preserve anonymity and no-web-access if an extension requests a fresh session
+            // Preserve anonymity, no-web-access, and command-gate state if an extension spawns a new session
             return await this.bootSession({
               cwd,
               ephemeral: true,
               noWebAccess: effectiveNoWebAccess,
+              noCommandGate: effectiveNoCommandGate,
             });
           }
           const dir = parentFile ? path.dirname(parentFile) : undefined;
@@ -1988,6 +2015,9 @@ export class SessionRuntimeManager {
           }
           if (effectiveNoWebAccess) {
             fresh.appendCustomEntry(NO_WEB_ACCESS_CUSTOM_TYPE, { disabled: true });
+          }
+          if (effectiveNoCommandGate) {
+            fresh.appendCustomEntry(NO_COMMAND_GATE_CUSTOM_TYPE, { disabled: true });
           }
           if (setup) await setup(fresh);
           if (!freshFile) return null;

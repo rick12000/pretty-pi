@@ -32,6 +32,7 @@ import {
   getIdleRuntime,
   invalidateSessionFileCache,
   listAllSessions,
+  readNoCommandGateFlag,
   readNoWebAccessFlag,
   readSingleSessionSummary,
   renameSessionOnDisk,
@@ -193,6 +194,7 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
     const liveStatus = runtime.getRuntimeStatus(sessionId);
     const isEphemeral = Boolean(live?.ephemeral);
     const noWebAccess = live && !staleOnDisk ? live.noWebAccess : readNoWebAccessFlag(manager);
+    const noCommandGate = live && !staleOnDisk ? live.noCommandGate : readNoCommandGateFlag(manager);
     const summary =
       !isEphemeral && filePath ? readSingleSessionSummary(sessionId, filePath, liveStatus) : null;
     const header = manager.getHeader();
@@ -219,6 +221,7 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
         : {
             sessionId,
             ...(noWebAccess ? { noWebAccess: true } : {}),
+            ...(noCommandGate ? { noCommandGate: true } : {}),
             runtime: getIdleRuntime(),
             streamingMessage: null,
             activeTools: [],
@@ -244,6 +247,7 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
       session: fallbackSummary,
       ...(isEphemeral ? { ephemeral: true } : {}),
       ...(noWebAccess ? { noWebAccess: true } : {}),
+      ...(noCommandGate ? { noCommandGate: true } : {}),
       messages: transcript.messages,
       leafId: transcript.leafId,
       model: effectiveModel,
@@ -359,6 +363,7 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
         thinkingLevel: body.thinkingLevel,
         ephemeral: body.ephemeral === true,
         noWebAccess: body.noWebAccess !== false,
+        noCommandGate: body.noCommandGate === true,
       });
       const detail = await buildSessionDetail(live.id);
       sendJson(res, 201, { session: detail.session, detail });

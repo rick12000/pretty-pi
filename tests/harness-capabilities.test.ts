@@ -17,6 +17,9 @@ describe("Centralized Harness Capabilities Detection", () => {
           hasExtension: false,
           packages: [],
         },
+        commandGate: {
+          available: false,
+        },
         compactionModel: {
           available: false,
         },
@@ -49,6 +52,7 @@ describe("Centralized Harness Capabilities Detection", () => {
     try {
       fs.mkdirSync(path.join(tmpDir, "extensions"), { recursive: true });
       fs.writeFileSync(path.join(tmpDir, "extensions", "no-web-access.ts"), "export default () => {};", "utf8");
+      fs.writeFileSync(path.join(tmpDir, "extensions", "command-gate.ts"), "export default () => {};", "utf8");
       fs.mkdirSync(path.join(tmpDir, "npm", "node_modules", "pi-subagents"), { recursive: true });
       fs.writeFileSync(
         path.join(tmpDir, "settings.json"),
@@ -65,6 +69,9 @@ describe("Centralized Harness Capabilities Detection", () => {
           available: true,
           hasExtension: true,
           packages: ["pi-web-access", "pi-subagents"],
+        },
+        commandGate: {
+          available: true,
         },
         compactionModel: {
           available: true,

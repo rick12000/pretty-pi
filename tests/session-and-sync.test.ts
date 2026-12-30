@@ -839,4 +839,81 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
       await app.close();
     }
   });
+
+  it("enforces per-session command-gate toggle without leaking process env", async () => {
+    const { NO_COMMAND_GATE_CUSTOM_TYPE, readNoCommandGateFlag } = await import(
+      "../server/session-store.ts"
+    );
+    const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+
+    const prevEnv = process.env.PI_COMMAND_GATE;
+    const app = createPrettyPiServer();
+    await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const addr = app.server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // 1. Default session keeps command-gate active
+      const resGated = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
+      });
+      assert.equal(resGated.status, 201);
+      const bodyGated = (await resGated.json()) as {
+        session: { id: string };
+        detail: { noCommandGate?: boolean };
+      };
+      assert.equal(bodyGated.detail.noCommandGate, undefined);
+      const liveGated = app.runtime.getLiveSession(bodyGated.session.id)!;
+      assert.equal(liveGated.noCommandGate, false);
+      assert.equal(liveGated.session.extensionRunner.getFlags().has("no-command-gate"), true);
+
+      // 2. Session with noCommandGate: true excludes command-gate cleanly without mutating process.env
+      const resOff = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true, noCommandGate: true }),
+      });
+      assert.equal(resOff.status, 201);
+      const bodyOff = (await resOff.json()) as {
+        session: { id: string };
+        detail: { noCommandGate?: boolean; runtimeSnapshot: { noCommandGate?: boolean } };
+      };
+      assert.equal(bodyOff.detail.noCommandGate, true);
+      assert.equal(bodyOff.detail.runtimeSnapshot.noCommandGate, true);
+      const liveOff = app.runtime.getLiveSession(bodyOff.session.id)!;
+      assert.equal(liveOff.noCommandGate, true);
+      assert.equal(liveOff.session.extensionRunner.getFlags().has("no-command-gate"), false);
+      assert.equal(process.env.PI_COMMAND_GATE, prevEnv);
+
+      // 3. Subsequent default session still has command-gate loaded
+      const resNext = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
+      });
+      assert.equal(resNext.status, 201);
+      const bodyNext = (await resNext.json()) as { session: { id: string } };
+      const liveNext = app.runtime.getLiveSession(bodyNext.session.id)!;
+      assert.equal(liveNext.noCommandGate, false);
+      assert.equal(liveNext.session.extensionRunner.getFlags().has("no-command-gate"), true);
+
+      // 4. Persisted custom entry survives reopen from disk
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-cg-"));
+      try {
+        const sm = SessionManager.create(tmpDir, tmpDir);
+        sm.appendCustomEntry(NO_COMMAND_GATE_CUSTOM_TYPE, { disabled: true });
+        sm.appendMessage({ role: "user", content: [{ type: "text", text: "test" }], timestamp: 1 });
+        sm.appendMessage({ role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 2 });
+        const reopened = SessionManager.open(sm.getSessionFile()!, tmpDir);
+        assert.equal(readNoCommandGateFlag(reopened), true);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    } finally {
+      await app.close();
+    }
+  });
 });

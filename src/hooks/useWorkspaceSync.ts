@@ -179,6 +179,7 @@ export interface ActiveSessionState {
   detail: SessionDetailResponse | null;
   ephemeral: boolean;
   noWebAccess: boolean;
+  noCommandGate: boolean;
   messages: DisplayMessage[];
   leafId: string | null;
   runtime: SessionRuntimeStatus;
@@ -246,6 +247,7 @@ export function useSessionSync(
   const [detail, setDetail] = useState<SessionDetailResponse | null>(null);
   const [ephemeral, setEphemeral] = useState(false);
   const [noWebAccess, setNoWebAccess] = useState(false);
+  const [noCommandGate, setNoCommandGate] = useState(false);
   const [messages, setMessages] = useState<DisplayMessage[]>([]);
   const [leafId, setLeafId] = useState<string | null>(null);
   const [runtime, setRuntime] = useState<SessionRuntimeStatus>(IDLE_STATUS);
@@ -270,6 +272,7 @@ export function useSessionSync(
     setDetail(res);
     setEphemeral(Boolean(res.ephemeral || res.session.ephemeral));
     setNoWebAccess(Boolean(res.noWebAccess || res.runtimeSnapshot.noWebAccess));
+    setNoCommandGate(Boolean(res.noCommandGate || res.runtimeSnapshot.noCommandGate));
     setMessages(res.messages);
     setLeafId(res.leafId);
     setModel(res.model);
@@ -296,6 +299,7 @@ export function useSessionSync(
         setDetail(res);
         setEphemeral(Boolean(res.ephemeral || res.session.ephemeral));
         setNoWebAccess(Boolean(res.noWebAccess || res.runtimeSnapshot.noWebAccess));
+        setNoCommandGate(Boolean(res.noCommandGate || res.runtimeSnapshot.noCommandGate));
         setMessages(res.messages);
         setLeafId(res.leafId);
         setProjectTrust(res.projectTrust);
@@ -367,6 +371,7 @@ export function useSessionSync(
       setDetail(null);
       setEphemeral(false);
       setNoWebAccess(false);
+      setNoCommandGate(false);
       setMessages([]);
       setLeafId(null);
       setModel(null);
@@ -453,6 +458,7 @@ export function useSessionSync(
             if (s.leafId !== undefined) setLeafId(s.leafId);
             if (s.ephemeral) setEphemeral(true);
             if (s.noWebAccess !== undefined) setNoWebAccess(Boolean(s.noWebAccess));
+            if (s.noCommandGate !== undefined) setNoCommandGate(Boolean(s.noCommandGate));
             setRuntime((prev) => {
               if (
                 s.runtime.state === "idle" &&
@@ -615,6 +621,7 @@ export function useSessionSync(
     detail,
     ephemeral,
     noWebAccess,
+    noCommandGate,
     messages,
     leafId,
     runtime,

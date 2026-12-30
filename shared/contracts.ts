@@ -245,6 +245,7 @@ export interface SessionStreamSnapshot {
   sessionId: string;
   ephemeral?: boolean;
   noWebAccess?: boolean;
+  noCommandGate?: boolean;
   messages?: DisplayMessage[];
   leafId?: string | null;
   runtime: SessionRuntimeStatus;
@@ -264,6 +265,7 @@ export interface SessionDetailResponse {
   session: SessionSummary;
   ephemeral?: boolean;
   noWebAccess?: boolean;
+  noCommandGate?: boolean;
   messages: DisplayMessage[];
   leafId: string | null;
   model: { provider: string; id: string } | null;
@@ -328,6 +330,9 @@ export interface HarnessCapabilities {
     hasExtension: boolean;
     packages: string[];
   };
+  commandGate: {
+    available: boolean;
+  };
   compactionModel: {
     available: boolean;
     model?: string;
@@ -370,6 +375,7 @@ export interface CreateSessionPayload {
   thinkingLevel?: ThinkingLevel;
   ephemeral?: boolean;
   noWebAccess?: boolean;
+  noCommandGate?: boolean;
 }
 
 export interface SessionSearchResult {

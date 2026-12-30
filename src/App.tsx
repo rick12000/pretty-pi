@@ -81,6 +81,7 @@ export function App() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [draftEphemeral, setDraftEphemeral] = useState(false);
   const [draftNoWebAccess, setDraftNoWebAccess] = useState(true);
+  const [draftNoCommandGate, setDraftNoCommandGate] = useState(false);
   const [ephemeralSessionId, setEphemeralSessionId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
@@ -240,6 +241,7 @@ export function App() {
       }
       setDraftEphemeral(false);
       setDraftNoWebAccess(true);
+      setDraftNoCommandGate(false);
       setDrafts((prev) => {
         if (!Object.prototype.hasOwnProperty.call(prev, "__ephemeral__")) return prev;
         const next = { ...prev };
@@ -263,6 +265,7 @@ export function App() {
       return next;
     });
     setDraftNoWebAccess(true);
+    setDraftNoCommandGate(false);
     if (inEphemeralMode) {
       if (activeEphemeralIdRef.current) {
         disposeCurrentEphemeralIfAny();
@@ -284,6 +287,7 @@ export function App() {
       }
       setDraftEphemeral(false);
       setDraftNoWebAccess(true);
+      setDraftNoCommandGate(false);
       setDrafts((prev) => {
         if (!Object.prototype.hasOwnProperty.call(prev, "__ephemeral__")) return prev;
         const next = { ...prev };
@@ -348,6 +352,8 @@ export function App() {
         const isEphemeral = draftEphemeral;
         const isNoWebAccess =
           Boolean(workspace.capabilities?.webAccessControl.available) && draftNoWebAccess;
+        const isNoCommandGate =
+          Boolean(workspace.capabilities?.commandGate.available) && draftNoCommandGate;
         const created = await api.createSession({
           cwd: targetCwd,
           ...(pendingModel ? { model: pendingModel } : {}),
@@ -356,6 +362,7 @@ export function App() {
           ...(workspace.capabilities?.webAccessControl.available
             ? { noWebAccess: isNoWebAccess }
             : {}),
+          ...(isNoCommandGate ? { noCommandGate: true } : {}),
         });
         targetId = created.session.id;
         createdFresh = true;
@@ -455,7 +462,9 @@ export function App() {
       activeSessionId,
       draftEphemeral,
       draftNoWebAccess,
+      draftNoCommandGate,
       workspace.capabilities?.webAccessControl.available,
+      workspace.capabilities?.commandGate.available,
       newSessionCwd,
       workspace.settings?.defaultCwd,
       workspace.upsertSession,
@@ -799,6 +808,9 @@ export function App() {
               )}
               noWebAccess={activeSessionId ? sessionState.noWebAccess : draftNoWebAccess}
               onToggleNoWebAccess={() => setDraftNoWebAccess((v) => !v)}
+              commandGateAvailable={Boolean(workspace.capabilities?.commandGate.available)}
+              noCommandGate={activeSessionId ? sessionState.noCommandGate : draftNoCommandGate}
+              onToggleNoCommandGate={() => setDraftNoCommandGate((v) => !v)}
               defaultRunningBehavior={workspace.settings?.defaultRunningBehavior ?? "queue"}
               onChangeRunningBehavior={(nextBehavior) => {
                 void workspace.updateSettings({ defaultRunningBehavior: nextBehavior });

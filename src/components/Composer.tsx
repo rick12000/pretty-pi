@@ -15,6 +15,7 @@ import {
   Minimize2,
   Paperclip,
   Search,
+  ShieldCheck,
   Square,
   Star,
   X,
@@ -60,6 +61,9 @@ interface Props {
   webAccessControlAvailable: boolean;
   noWebAccess: boolean;
   onToggleNoWebAccess?: () => void;
+  commandGateAvailable: boolean;
+  noCommandGate: boolean;
+  onToggleNoCommandGate?: () => void;
   defaultRunningBehavior: RunningSendBehavior;
   onChangeRunningBehavior?: (behavior: RunningSendBehavior) => void;
   disabled?: boolean;
@@ -106,6 +110,9 @@ export function Composer({
   webAccessControlAvailable,
   noWebAccess,
   onToggleNoWebAccess,
+  commandGateAvailable,
+  noCommandGate,
+  onToggleNoCommandGate,
   defaultRunningBehavior,
   onChangeRunningBehavior,
   disabled,
@@ -902,6 +909,60 @@ export function Composer({
                   <span>Web</span>
                   <Lock className="w-2.5 h-2.5 opacity-70 shrink-0" />
                   {noWebAccess && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-1/2 top-1/2 w-[125%] h-[1.5px] -translate-x-1/2 -translate-y-1/2 -rotate-[18deg] bg-[var(--text-muted)]/80"
+                    />
+                  )}
+                </span>
+              ))}
+
+            {/* Command Gate Control (optional — only rendered when command-gate extension exists)
+                - Draft (!sessionId): interactive toggle (defaults to ON / policed)
+                - Active/stored session (sessionId): visually locked to that session's state */}
+            {commandGateAvailable &&
+              (!sessionId ? (
+                <button
+                  type="button"
+                  onClick={() => onToggleNoCommandGate?.()}
+                  aria-pressed={!noCommandGate}
+                  aria-label={
+                    noCommandGate
+                      ? "Command gate disabled for new chat (click to enable)"
+                      : "Command gate enabled for new chat (click to disable)"
+                  }
+                  className={`relative overflow-hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors shrink-0 ${
+                    noCommandGate
+                      ? "border-[var(--border-subtle)] text-[var(--text-muted)] opacity-65 hover:opacity-90 hover:bg-[var(--bg-hover)]"
+                      : "bg-[var(--accent-soft)] border-[var(--accent)]/45 text-[var(--accent-btn-text)] hover:opacity-90"
+                  }`}
+                >
+                  <ShieldCheck className="w-3 h-3 shrink-0" />
+                  <span>Gate</span>
+                  {noCommandGate && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-1/2 top-1/2 w-[125%] h-[1.5px] -translate-x-1/2 -translate-y-1/2 -rotate-[18deg] bg-[var(--text-muted)]/85"
+                    />
+                  )}
+                </button>
+              ) : (
+                <span
+                  aria-label={
+                    noCommandGate
+                      ? "Command gate disabled and locked for this conversation"
+                      : "Command gate enabled and locked for this conversation"
+                  }
+                  className={`relative overflow-hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border cursor-default select-none shrink-0 ${
+                    noCommandGate
+                      ? "border-[var(--border-subtle)]/70 text-[var(--text-muted)] opacity-60"
+                      : "bg-[var(--accent-soft)]/80 border-[var(--accent)]/35 text-[var(--accent-btn-text)]/90"
+                  }`}
+                >
+                  <ShieldCheck className="w-3 h-3 shrink-0" />
+                  <span>Gate</span>
+                  <Lock className="w-2.5 h-2.5 opacity-70 shrink-0" />
+                  {noCommandGate && (
                     <span
                       aria-hidden="true"
                       className="pointer-events-none absolute left-1/2 top-1/2 w-[125%] h-[1.5px] -translate-x-1/2 -translate-y-1/2 -rotate-[18deg] bg-[var(--text-muted)]/80"

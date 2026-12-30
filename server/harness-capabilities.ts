@@ -74,6 +74,7 @@ export function detectHarnessCapabilities(agentDir = getAgentDir()): HarnessCapa
   const settings = readPiSettingsSafe(agentDir);
   const withdrawablePackages = findInstalledWithdrawablePackages(agentDir, settings);
   const hasNoWebExtension = hasLocalExtension(agentDir, "no-web-access");
+  const hasCommandGate = hasLocalExtension(agentDir, "command-gate");
 
   const rawCompaction = settings.compactionModel;
   const compactionModelName =
@@ -90,10 +91,34 @@ export function detectHarnessCapabilities(agentDir = getAgentDir()): HarnessCapa
       hasExtension: hasNoWebExtension,
       packages: withdrawablePackages,
     },
+    commandGate: {
+      available: hasCommandGate,
+    },
     compactionModel: {
       available: Boolean(compactionModelName),
       ...(compactionModelName ? { model: compactionModelName } : {}),
     },
+  };
+}
+
+const COMMAND_GATE_PATTERN = /[/\\]command-gate\.(ts|js|mjs)$/i;
+
+/**
+ * Excludes the optional `command-gate` extension from a single session's
+ * resourceLoader without mutating `process.env.PI_COMMAND_GATE` (which would
+ * otherwise disable command policing for every other session in this server).
+ */
+export function disableCommandGateForSession(
+  services: Awaited<ReturnType<typeof createAgentSessionServices>>,
+): void {
+  const loader = services.resourceLoader;
+  const origGetExtensions = loader.getExtensions.bind(loader);
+  loader.getExtensions = () => {
+    const res = origGetExtensions();
+    return {
+      ...res,
+      extensions: res.extensions.filter((ext) => !COMMAND_GATE_PATTERN.test(ext.path)),
+    };
   };
 }
 

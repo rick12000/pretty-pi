@@ -35,18 +35,27 @@ const fileMetaCache = new Map<string, CachedFileMeta>();
 const sessionIdToPath = new Map<string, string>();
 
 export const NO_WEB_ACCESS_CUSTOM_TYPE = "pretty-pi:no-web-access";
+export const NO_COMMAND_GATE_CUSTOM_TYPE = "pretty-pi:no-command-gate";
 
-export function readNoWebAccessFlag(manager: SessionManager): boolean {
+function hasDisabledCustomEntry(manager: SessionManager, customType: string): boolean {
   for (const entry of manager.getEntries()) {
     if (
       entry.type === "custom" &&
-      entry.customType === NO_WEB_ACCESS_CUSTOM_TYPE &&
+      entry.customType === customType &&
       (entry.data as { disabled?: unknown } | undefined)?.disabled === true
     ) {
       return true;
     }
   }
   return false;
+}
+
+export function readNoWebAccessFlag(manager: SessionManager): boolean {
+  return hasDisabledCustomEntry(manager, NO_WEB_ACCESS_CUSTOM_TYPE);
+}
+
+export function readNoCommandGateFlag(manager: SessionManager): boolean {
+  return hasDisabledCustomEntry(manager, NO_COMMAND_GATE_CUSTOM_TYPE);
 }
 
 export function getSessionsRootDir(agentDir = getAgentDir()): string {
