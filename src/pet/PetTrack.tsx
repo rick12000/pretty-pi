@@ -1,11 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import type { PetVariant } from "./pet-config";
 import { PetEngine } from "./pet-engine";
 import "./pet.css";
 
 interface Props {
   enabled: boolean;
-  variant: PetVariant;
   isRunning: boolean;
   sendNonce: number;
 }
@@ -14,7 +12,7 @@ interface Props {
  * Zero-height overlay track anchored to the top horizontal edge of the composer.
  * Fades in on enable, fades out cleanly before unmounting on disable.
  */
-export function PetTrack({ enabled, variant, isRunning, sendNonce }: Props) {
+export function PetTrack({ enabled, isRunning, sendNonce }: Props) {
   const [mounted, setMounted] = useState(enabled);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<PetEngine | null>(null);
@@ -35,20 +33,15 @@ export function PetTrack({ enabled, variant, isRunning, sendNonce }: Props) {
 
   useEffect(() => {
     if (!mounted || !trackRef.current) return;
-    const engine = new PetEngine(trackRef.current, { variant, isRunning });
+    const engine = new PetEngine(trackRef.current, { isRunning });
     engineRef.current = engine;
     return () => {
       engine.destroy();
       engineRef.current = null;
     };
-    // Variant and isRunning updates are forwarded via dedicated effects below
-    // so the engine cross-fades / transitions smoothly without remounting.
+    // isRunning updates are forwarded below to avoid remounting.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mounted]);
-
-  useEffect(() => {
-    engineRef.current?.setVariant(variant);
-  }, [variant]);
 
   useEffect(() => {
     engineRef.current?.setRunning(isRunning);

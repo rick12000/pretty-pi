@@ -33,7 +33,7 @@ import {
 } from "./hooks/useWorkspaceSync";
 import { PetToggleButton } from "./pet/PetToggleButton";
 import { PetTrack } from "./pet/PetTrack";
-import { usePetPreferences } from "./pet/usePetPreferences";
+import { usePetEnabled } from "./pet/usePetPreferences";
 
 const DRAFT_STORAGE_PREFIX = "pretty-pi:draft:";
 
@@ -89,8 +89,7 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [dirPickerOpen, setDirPickerOpen] = useState(false);
   const [uiError, setUiError] = useState<string | null>(null);
-  const { prefs: petPrefs, setEnabled: setPetEnabled, setVariant: setPetVariant } =
-    usePetPreferences();
+  const { enabled: petEnabled, toggle: togglePet } = usePetEnabled();
   const [petSendNonce, setPetSendNonce] = useState(0);
 
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -620,15 +619,8 @@ export function App() {
   }, [sessionState.contextUsage, sessionState.messages, activeSessionId, workspace.models, effectiveModel]);
 
   const petFooterAction = useMemo(
-    () => (
-      <PetToggleButton
-        enabled={petPrefs.enabled}
-        variant={petPrefs.variant}
-        onToggleEnabled={setPetEnabled}
-        onSelectVariant={setPetVariant}
-      />
-    ),
-    [petPrefs.enabled, petPrefs.variant, setPetEnabled, setPetVariant],
+    () => <PetToggleButton enabled={petEnabled} onToggle={togglePet} />,
+    [petEnabled, togglePet],
   );
 
   return (
@@ -771,8 +763,7 @@ export function App() {
             />
 
             <PetTrack
-              enabled={petPrefs.enabled}
-              variant={petPrefs.variant}
+              enabled={petEnabled}
               isRunning={isRunning}
               sendNonce={petSendNonce}
             />

@@ -1,41 +1,51 @@
 import {
+  CUTE_SEQUENCE,
+  PET_ATLAS,
   PET_ATLAS_COLS,
   PET_ATLAS_ROWS,
   PET_CELL_SIZE,
   PET_DEEP_SLEEP_AFTER_REPS,
   PET_FADE_MS,
   PET_FOOT_OFFSET,
-  PET_METADATA,
   PET_NAP_DURATION_MS,
   PET_PACE_MAX_RATIO,
   PET_PACE_MIN_RATIO,
+  PET_ROOT_MOTION,
+  PET_SCALE,
+  PET_STRIDE_PIXELS,
+  PET_WALK_DURATION_MS,
+  READING_SEQUENCE,
   SLEEP_DURATIONS,
-  type PetMeta,
-  type PetVariant,
 } from "./pet-config";
 
-type PetState = "walk" | "cute" | "jump" | "sleep" | "surprised" | "reading";
+type PetState = "walk" | "cute" | "sleep" | "surprised" | "reading";
 
 const ROW_IDLE = 0;
 const ROW_WALK = 1;
 const ROW_SLEEP = 2;
+const ROW_READING = 3;
 const WALK_FRAMES = 12;
 const WALK_CYCLES_PER_PATROL = 2;
 
-const JUMP_TIMING: ReadonlyArray<{ ms: number; lift: number; squash?: string }> = [
-  { ms: 65, lift: 0.04, squash: "scaleY(0.86) scaleX(1.1)" },
-  { ms: 130, lift: -0.38 },
-  { ms: 115, lift: -0.24 },
-  { ms: 130, lift: -0.05 },
-  { ms: 135, lift: 0 },
+const SURPRISE_STEPS: ReadonlyArray<{
+  frame: number;
+  ms: number;
+  lift: number;
+  squash?: string;
+}> = [
+  { frame: 0, ms: 65, lift: 0.04, squash: "scaleY(0.86) scaleX(1.1)" },
+  { frame: 4, ms: 130, lift: -0.38 },
+  { frame: 4, ms: 115, lift: -0.24 },
+  { frame: 2, ms: 130, lift: -0.05 },
+  { frame: 5, ms: 135, lift: 0 },
 ];
 
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
 
 /**
- * Self-contained sprite companion engine confined to 10%–30% of the composer
- * width. Cycles cleanly: walk → random action (cute / jump / short nap) →
- * repeat, entering deep sleep after 4 repetitions until new activity arrives.
+ * Self-contained single-mascot engine confined to 10%–30% of the composer
+ * width. Cycles: walk → random action (cute / short nap) → repeat, entering
+ * deep sleep after 4 repetitions until new activity arrives.
  */
 export class PetEngine {
   private readonly track: HTMLElement;
@@ -47,8 +57,7 @@ export class PetEngine {
   private readonly resizeObserver: ResizeObserver;
   private readonly motionQuery: MediaQueryList;
 
-  private variant: PetVariant;
-  private size = PET_CELL_SIZE;
+  private readonly size = Math.round(PET_CELL_SIZE * PET_SCALE);
   private minX = 0;
   private maxX = 0;
   private x = 0;
@@ -75,9 +84,8 @@ export class PetEngine {
     this.syncPlayback();
   };
 
-  constructor(track: HTMLElement, options: { variant: PetVariant; isRunning?: boolean }) {
+  constructor(track: HTMLElement, options: { isRunning?: boolean } = {}) {
     this.track = track;
-    this.variant = options.variant;
     this.isRunning = Boolean(options.isRunning);
 
     this.viewport = document.createElement("div");
@@ -86,12 +94,19 @@ export class PetEngine {
 
     this.host = document.createElement("div");
     this.host.className = "pet-host";
+    this.host.style.width = `${this.size}px`;
+    this.host.style.height = `${this.size}px`;
+    this.host.style.bottom = `${-Math.round(PET_FOOT_OFFSET * PET_SCALE)}px`;
 
     this.lift = document.createElement("div");
     this.lift.className = "pet-lift";
 
     this.sprite = document.createElement("div");
     this.sprite.className = "pet-sprite";
+    this.sprite.style.width = `${this.size}px`;
+    this.sprite.style.height = `${this.size}px`;
+    this.sprite.style.backgroundImage = `url("${PET_ATLAS}")`;
+    this.sprite.style.backgroundSize = `${PET_ATLAS_COLS * this.size}px ${PET_ATLAS_ROWS * this.size}px`;
 
     this.emote = document.createElement("div");
     this.emote.className = "pet-emote";
@@ -108,8 +123,7 @@ export class PetEngine {
     this.resizeObserver = new ResizeObserver(() => this.handleResize());
     this.resizeObserver.observe(this.track);
 
-    this.applyDimensions();
-    this.applyAtlas();
+    this.handleResize();
     this.x = (this.minX + this.maxX) / 2;
     this.applyHorizontal(false, 0);
     this.draw(ROW_IDLE, 0);
@@ -119,32 +133,6 @@ export class PetEngine {
     });
 
     this.startCurrentDefault();
-  }
-
-  setVariant(next: PetVariant): void {
-    if (this.variant === next || this.destroyed) return;
-    this.variant = next;
-    this.wake();
-    if (this.fadeTimer !== null) clearTimeout(this.fadeTimer);
-
-    if (this.motionQuery.matches) {
-      this.applyDimensions();
-      this.applyAtlas();
-      this.draw(this.isRunning ? this.meta().readingSequence[0].row : ROW_IDLE, 0);
-      return;
-    }
-
-    this.viewport.classList.remove("is-visible");
-    this.fadeTimer = setTimeout(() => {
-      this.fadeTimer = null;
-      if (this.destroyed) return;
-      this.applyDimensions();
-      this.applyAtlas();
-      this.startCurrentDefault();
-      requestAnimationFrame(() => {
-        if (!this.destroyed) this.viewport.classList.add("is-visible");
-      });
-    }, PET_FADE_MS);
   }
 
   setRunning(running: boolean): void {
@@ -193,10 +181,6 @@ export class PetEngine {
     this.viewport.remove();
   }
 
-  private meta(): PetMeta {
-    return PET_METADATA[this.variant];
-  }
-
   private paused(): boolean {
     return this.destroyed || this.hidden || this.motionQuery.matches;
   }
@@ -221,22 +205,6 @@ export class PetEngine {
       this.timer = null;
       if (!this.paused()) cb();
     }, Math.max(16, ms));
-  }
-
-  private applyDimensions(): void {
-    const scale = this.meta().scale;
-    this.size = Math.round(PET_CELL_SIZE * scale);
-    this.host.style.width = `${this.size}px`;
-    this.host.style.height = `${this.size}px`;
-    this.host.style.bottom = `${-Math.round(PET_FOOT_OFFSET * scale)}px`;
-    this.sprite.style.width = `${this.size}px`;
-    this.sprite.style.height = `${this.size}px`;
-    this.sprite.style.backgroundSize = `${PET_ATLAS_COLS * this.size}px ${PET_ATLAS_ROWS * this.size}px`;
-    this.handleResize();
-  }
-
-  private applyAtlas(): void {
-    this.sprite.style.backgroundImage = `url("${this.meta().atlas}")`;
   }
 
   private handleResize(): void {
@@ -301,7 +269,7 @@ export class PetEngine {
       this.applyHorizontal(false, 0);
       this.applyLift(0, false, 0);
       this.clearEmote();
-      this.draw(this.isRunning ? this.meta().readingSequence[0].row : ROW_IDLE, 0);
+      this.draw(this.isRunning ? ROW_READING : ROW_IDLE, 0);
       return;
     }
     this.startCurrentDefault();
@@ -318,33 +286,21 @@ export class PetEngine {
       this.draw(ROW_IDLE, 4);
       return;
     }
-    this.stepHop("surprised");
+    this.stepSurprised();
   }
 
-  /** Playful jump/look-up action inside the walk→action cycle. */
-  private startJump(): void {
-    this.clearTimer();
-    this.clearEmote();
-    this.state = "jump";
-    this.index = 0;
-    this.stepHop("jump");
-  }
-
-  private stepHop(kind: "surprised" | "jump"): void {
-    const frames = this.meta().jumpFrames;
-    if (this.index >= JUMP_TIMING.length) {
+  private stepSurprised(): void {
+    if (this.index >= SURPRISE_STEPS.length) {
       this.applyLift(0, false, 0);
       this.applyFacing(this.dir);
-      if (kind === "surprised") this.startCurrentDefault();
-      else this.afterAction();
+      this.startCurrentDefault();
       return;
     }
-    const step = JUMP_TIMING[this.index];
-    this.draw(ROW_IDLE, frames[this.index]);
+    const step = SURPRISE_STEPS[this.index++];
+    this.draw(ROW_IDLE, step.frame);
     this.applyFacing(this.dir, step.squash ?? "");
     this.applyLift(step.lift, true, step.ms);
-    this.index++;
-    this.schedule(step.ms, () => this.stepHop(kind));
+    this.schedule(step.ms, () => this.stepSurprised());
   }
 
   /** Reading: calm sweep left→right, 3s pause, sweep right→left, 3s pause. */
@@ -355,6 +311,7 @@ export class PetEngine {
     this.index = 0;
     this.applyHorizontal(false, 0);
     this.applyLift(0, false, 0);
+    this.applyFacing(-1);
     this.stepReading();
   }
 
@@ -363,13 +320,9 @@ export class PetEngine {
       this.startWalk();
       return;
     }
-    const seq = this.meta().readingSequence;
-    const step = seq[this.index % seq.length];
+    const step = READING_SEQUENCE[this.index % READING_SEQUENCE.length];
     this.index++;
     this.draw(step.row, step.frame);
-    if (step.flip !== undefined) {
-      this.applyFacing(step.flip);
-    }
     this.schedule(step.ms, () => this.stepReading());
   }
 
@@ -390,9 +343,8 @@ export class PetEngine {
       this.applyFacing(this.dir);
       return;
     }
-    const stride = this.meta().stridePixels;
-    if (this.dir === 1 && this.maxX - this.x < stride) this.applyFacing(-1);
-    else if (this.dir === -1 && this.x - this.minX < stride) this.applyFacing(1);
+    if (this.dir === 1 && this.maxX - this.x < PET_STRIDE_PIXELS) this.applyFacing(-1);
+    else if (this.dir === -1 && this.x - this.minX < PET_STRIDE_PIXELS) this.applyFacing(1);
     else this.applyFacing(this.dir);
   }
 
@@ -405,24 +357,19 @@ export class PetEngine {
       this.index = 0;
       this.ensureWalkRoom();
     }
-    const meta = this.meta();
-    const ms = meta.walkDurationMs;
     this.draw(ROW_WALK, this.index);
     if (this.maxX > this.minX) {
-      this.x = clamp(this.x + this.dir * meta.rootMotion, this.minX, this.maxX);
-      this.applyHorizontal(true, ms);
+      this.x = clamp(this.x + this.dir * PET_ROOT_MOTION, this.minX, this.maxX);
+      this.applyHorizontal(true, PET_WALK_DURATION_MS);
     }
     this.index++;
-    this.schedule(ms, () => this.stepWalk());
+    this.schedule(PET_WALK_DURATION_MS, () => this.stepWalk());
   }
 
-  /** After each short walk, pick randomly among cute (frequent), jump, or short nap. */
+  /** Randomly choose between cute (frequent) and a short nap (no jump). */
   private pickNextAction(): void {
-    const r = Math.random();
-    if (r < 0.55) {
+    if (Math.random() < 0.7) {
       this.startCute();
-    } else if (r < 0.8) {
-      this.startJump();
     } else {
       this.startSleep(false);
     }
@@ -449,12 +396,11 @@ export class PetEngine {
   }
 
   private stepCute(): void {
-    const seq = this.meta().cuteSequence;
-    if (this.index >= seq.length) {
+    if (this.index >= CUTE_SEQUENCE.length) {
       this.afterAction();
       return;
     }
-    const step = seq[this.index++];
+    const step = CUTE_SEQUENCE[this.index++];
     this.draw(step.row, step.frame);
     this.schedule(step.ms, () => this.stepCute());
   }
