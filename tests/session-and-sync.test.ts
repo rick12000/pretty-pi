@@ -1,0 +1,644 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { ExtensionUiHost } from "../server/extension-ui-host.ts";
+import { createPrettyPiServer } from "../server/app.ts";
+import { forkSessionOnDisk } from "../server/session-store.ts";
+
+describe("Extension UI Host (TUI mode compatibility)", () => {
+  it("handles confirm, select, input, widgets, and custom TUI keyboard input", async () => {
+    const opened: string[] = [];
+    const closed: string[] = [];
+    let latestWidgetCount = 0;
+
+    const host = new ExtensionUiHost({
+      isAlive: () => true,
+      onRequestOpened: (req) => opened.push(`${req.method}:${req.id}`),
+      onRequestClosed: (id) => closed.push(id),
+      onNotice: () => {},
+      onDisplaysChanged: (d) => {
+        latestWidgetCount = d.widgets.length;
+      },
+    });
+
+    const ctx = host.createContext();
+
+    // 1. Confirm dialog
+    const confirmPromise = ctx.confirm("Run command?", "git push");
+    const activeConfirm = host.getActiveRequest();
+    assert.ok(activeConfirm && activeConfirm.method === "confirm");
+    assert.equal(host.hasBlockingRequest(), true);
+    host.resolveDialogResponse({ id: activeConfirm.id, confirmed: true });
+    assert.equal(await confirmPromise, true);
+    assert.equal(host.hasBlockingRequest(), false);
+
+    // 2. Custom TUI component (mirrors command-gate.ts Enter = allow, n = reject)
+    const customPromise = ctx.custom<"allow" | "reject">((_tui, _theme, _kb, done) => ({
+      render: () => ["Agent wants to run bash: rm -rf tmp", "Enter allow    n reject"],
+      invalidate: () => {},
+      handleInput: (data: string) => {
+        if (data === "\r") done("allow");
+        if (data === "n") done("reject");
+      },
+    }));
+
+    // Wait a microtask for async custom factory to register
+    await new Promise((r) => setTimeout(r, 10));
+    const activeCustom = host.getActiveRequest();
+    assert.ok(activeCustom && activeCustom.method === "custom");
+    assert.equal(activeCustom.lines.length, 2);
+    host.sendCustomInput(activeCustom.id, ["\r"]);
+    assert.equal(await customPromise, "allow");
+
+    // 3. Widgets & safe no-op status/footer compatibility
+    ctx.setWidget("todo", ["[x] Step 1", "[ ] Step 2"]);
+    assert.equal(latestWidgetCount, 1);
+    ctx.setStatus("timer", "1.2s");
+    ctx.setFooter(undefined);
+
+    assert.ok(opened.length >= 2);
+    assert.ok(closed.length >= 2);
+    host.dispose();
+  });
+});
+
+describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync", () => {
+  it("enforces localhost origin security, rejects cloud models, and syncs across multiple SSE clients", async () => {
+    const app = createPrettyPiServer();
+    await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const addr = app.server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // 1. Cross-origin API call blocked
+      const crossOriginRes = await fetch(`${base}/api/health`, {
+        headers: {
+          Origin: "https://evil.example",
+          "Sec-Fetch-Site": "cross-site",
+        },
+      });
+      assert.equal(crossOriginRes.status, 403);
+
+      // 2. Same-origin health succeeds and reports loopback host
+      const healthRes = await fetch(`${base}/api/health`);
+      assert.equal(healthRes.status, 200);
+      assert.equal(healthRes.headers.get("x-frame-options"), "DENY");
+      const health = (await healthRes.json()) as { ok: boolean; host: string };
+      assert.equal(health.ok, true);
+      assert.equal(health.host, "127.0.0.1");
+
+      // 3. Rejects creating session with cloud model
+      const cloudRes = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          cwd: process.cwd(),
+          model: { provider: "openai", id: "gpt-4o" },
+        }),
+      });
+      assert.equal(cloudRes.status, 403);
+
+      // 4. Multi-client SSE sync: two clients connect to /api/events and both receive sessions_changed
+      const c1 = new AbortController();
+      const c2 = new AbortController();
+      const [sse1, sse2] = await Promise.all([
+        fetch(`${base}/api/events`, { signal: c1.signal }),
+        fetch(`${base}/api/events`, { signal: c2.signal }),
+      ]);
+      assert.equal(sse1.status, 200);
+      assert.equal(sse2.status, 200);
+
+      const readUntilType = async (
+        body: ReadableStream<Uint8Array>,
+        expectedType: string,
+      ): Promise<boolean> => {
+        const reader = body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        const deadline = Date.now() + 3000;
+        while (Date.now() < deadline) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          for (const line of buffer.split("\n")) {
+            if (line.startsWith("data: ") && line.includes(`"type":"${expectedType}"`)) {
+              reader.releaseLock();
+              return true;
+            }
+          }
+        }
+        reader.releaseLock();
+        return false;
+      };
+
+      const p1 = readUntilType(sse1.body!, "sessions_changed");
+      const p2 = readUntilType(sse2.body!, "sessions_changed");
+
+      // Trigger a global workspace event
+      await new Promise((r) => setTimeout(r, 80));
+      app.runtime.notifySessionsChanged("test_sync");
+
+      const [got1, got2] = await Promise.all([p1, p2]);
+      assert.equal(got1, true);
+      assert.equal(got2, true);
+      c1.abort();
+      c2.abort();
+    } finally {
+      await app.close();
+    }
+  });
+
+  it("forks a native Pi session JSONL file cleanly while preserving the original", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-fork-"));
+    try {
+      const srcFile = path.join(tmpDir, "source.jsonl");
+      const lines = [
+        JSON.stringify({
+          type: "session",
+          version: 3,
+          id: "src-session-1",
+          timestamp: "2026-12-29T10:00:00.000Z",
+          cwd: tmpDir,
+        }),
+        JSON.stringify({
+          type: "message",
+          id: "m1",
+          parentId: null,
+          timestamp: "2026-12-29T10:00:01.000Z",
+          message: { role: "user", content: [{ type: "text", text: "First prompt" }], timestamp: 1 },
+        }),
+        JSON.stringify({
+          type: "message",
+          id: "m2",
+          parentId: "m1",
+          timestamp: "2026-12-29T10:00:02.000Z",
+          message: { role: "assistant", content: [{ type: "text", text: "First reply" }], timestamp: 2 },
+        }),
+        JSON.stringify({
+          type: "message",
+          id: "m3",
+          parentId: "m2",
+          timestamp: "2026-12-29T10:00:03.000Z",
+          message: { role: "user", content: [{ type: "text", text: "Second prompt to edit" }], timestamp: 3 },
+        }),
+      ];
+      const originalBytes = `${lines.join("\n")}\n`;
+      fs.writeFileSync(srcFile, originalBytes, "utf8");
+
+      const forked = forkSessionOnDisk({
+        sourceFilePath: srcFile,
+        beforeEntryId: "m3",
+        newName: "Forked branch",
+      });
+
+      // Original file untouched
+      assert.equal(fs.readFileSync(srcFile, "utf8"), originalBytes);
+      // Forked file created with restored prompt text
+      assert.ok(fs.existsSync(forked.newSessionFile));
+      assert.equal(forked.restoredPromptText, "Second prompt to edit");
+      const forkedContent = fs.readFileSync(forked.newSessionFile, "utf8");
+      assert.ok(forkedContent.includes("First prompt"));
+      assert.ok(forkedContent.includes("First reply"));
+      assert.ok(!forkedContent.includes("Second prompt to edit"));
+      assert.ok(forkedContent.includes("Forked branch"));
+
+      // Forking at an earlier finished assistant response (atEntryId: "m2") keeps round 1 and drops later rounds
+      const forkedAtRound1 = forkSessionOnDisk({
+        sourceFilePath: srcFile,
+        atEntryId: "m2",
+      });
+      assert.equal(fs.readFileSync(srcFile, "utf8"), originalBytes);
+      const round1Content = fs.readFileSync(forkedAtRound1.newSessionFile, "utf8");
+      assert.ok(round1Content.includes("First prompt"));
+      assert.ok(round1Content.includes("First reply"));
+      assert.ok(!round1Content.includes("Second prompt to edit"));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("queues a single follow-up without duplicating when SDK emits queue_update synchronously", async () => {
+    const { LiveSession } = await import("../server/session-runtime.ts");
+
+    type Listener = (ev: Record<string, unknown>) => void;
+    let listener: Listener | null = null;
+    const sdkFollowUps: string[] = [];
+    const sdkSteers: string[] = [];
+
+    const fakeSession = {
+      sessionId: "queue-test-1",
+      sessionFile: "",
+      isStreaming: true,
+      isCompacting: false,
+      isRetrying: false,
+      isBashRunning: false,
+      model: { provider: "local-qwen", id: "gotenks-large" },
+      thinkingLevel: "low",
+      sessionManager: {
+        getCwd: () => process.cwd(),
+        getSessionFile: () => "",
+        getHeader: () => ({ id: "queue-test-1", cwd: process.cwd(), timestamp: new Date().toISOString() }),
+        getSessionName: () => undefined,
+        getEntries: () => [],
+        getBranch: () => [],
+        getLeafId: () => null,
+        getEntry: () => undefined,
+      },
+      extensionRunner: {
+        getCommand: () => undefined,
+        getRegisteredCommands: () => [],
+      },
+      subscribe: (cb: Listener) => {
+        listener = cb;
+        return () => {
+          listener = null;
+        };
+      },
+      bindExtensions: async () => {},
+      followUp: async (text: string) => {
+        sdkFollowUps.push(text);
+        // Simulate real Pi SDK synchronously emitting queue_update before resolving
+        listener?.({ type: "queue_update", steering: [...sdkSteers], followUp: [...sdkFollowUps] });
+        return "queued";
+      },
+      steer: async (text: string) => {
+        sdkSteers.push(text);
+        listener?.({ type: "queue_update", steering: [...sdkSteers], followUp: [...sdkFollowUps] });
+        return "queued";
+      },
+      clearQueue: () => {
+        const res = { steering: [...sdkSteers], followUp: [...sdkFollowUps] };
+        sdkSteers.length = 0;
+        sdkFollowUps.length = 0;
+        listener?.({ type: "queue_update", steering: [], followUp: [] });
+        return res;
+      },
+      getContextUsage: () => undefined,
+      dispose: async () => {},
+    };
+
+    const live = new LiveSession(fakeSession as never, {
+      onRuntimeChange: () => {},
+      onSessionsChanged: () => {},
+      onDisposeSelf: () => {},
+      onExternalDiskChange: () => {},
+      onNewSessionFromExtension: async () => null,
+    });
+
+    const events: Array<{ type: string; queuedPrompts?: Array<{ id: string; text: string }> }> = [];
+    live.subscribe((ev) => {
+      if (ev.type === "queue_updated") events.push(ev);
+    });
+
+    const result = await live.submitMessage({
+      message: "why did it stop?",
+      behavior: "queue",
+      requestId: "req-1",
+    });
+
+    assert.equal(result.disposition, "queued");
+    assert.equal(live.getSnapshot().queuedPrompts.length, 1);
+    assert.equal(live.getSnapshot().queuedPrompts[0].text, "why did it stop?");
+    assert.equal(events.at(-1)?.queuedPrompts?.length, 1);
+
+    // Submitting a second message and removing the first leaves exactly 1
+    await live.submitMessage({
+      message: "second follow-up",
+      behavior: "steer",
+      requestId: "req-2",
+    });
+    assert.equal(live.getSnapshot().queuedPrompts.length, 2);
+
+    const afterRemove = await live.removeQueuedPrompt(result.queuedItem!.id);
+    assert.equal(afterRemove.length, 1);
+    assert.equal(afterRemove[0].text, "second follow-up");
+
+    await live.dispose();
+  });
+
+  it("streams reasoning and text deltas immediately on first token and preserves snapshot parity", async () => {
+    const { LiveSession } = await import("../server/session-runtime.ts");
+    const { applyAssistantDelta } = await import("../shared/streaming-reducer.ts");
+
+    type Listener = (ev: Record<string, unknown>) => void;
+    let listener: Listener | null = null;
+
+    const fakeSession = {
+      sessionId: "stream-test-1",
+      sessionFile: "",
+      isStreaming: true,
+      isCompacting: false,
+      isRetrying: false,
+      isBashRunning: false,
+      model: { provider: "local-qwen", id: "gotenks-large" },
+      thinkingLevel: "low",
+      sessionManager: {
+        getCwd: () => process.cwd(),
+        getSessionFile: () => "",
+        getHeader: () => ({ id: "stream-test-1", cwd: process.cwd(), timestamp: new Date().toISOString() }),
+        getSessionName: () => undefined,
+        getEntries: () => [],
+        getBranch: () => [],
+        getLeafId: () => null,
+        getEntry: () => undefined,
+      },
+      extensionRunner: {
+        getCommand: () => undefined,
+        getRegisteredCommands: () => [],
+      },
+      subscribe: (cb: Listener) => {
+        listener = cb;
+        return () => {
+          listener = null;
+        };
+      },
+      bindExtensions: async () => {},
+      getContextUsage: () => undefined,
+      dispose: async () => {},
+    };
+
+    const live = new LiveSession(fakeSession as never, {
+      onRuntimeChange: () => {},
+      onSessionsChanged: () => {},
+      onDisposeSelf: () => {},
+      onExternalDiskChange: () => {},
+      onNewSessionFromExtension: async () => null,
+    });
+
+    const received: Array<{ type: string; delta?: unknown; message?: unknown }> = [];
+    live.subscribe((ev) => {
+      if (ev.type === "message_start" || ev.type === "message_delta" || ev.type === "message_end") {
+        received.push(ev as { type: string; delta?: unknown; message?: unknown });
+      }
+    });
+
+    const baseAsst = { role: "assistant", content: [], model: "gotenks-large", timestamp: Date.now() };
+    listener?.({ type: "message_start", message: baseAsst });
+    listener?.({
+      type: "message_update",
+      message: baseAsst,
+      assistantMessageEvent: { type: "thinking_start", contentIndex: 0 },
+    });
+    listener?.({
+      type: "message_update",
+      message: baseAsst,
+      assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "Step 1: " },
+    });
+    // Coalesced inside 33ms window
+    listener?.({
+      type: "message_update",
+      message: baseAsst,
+      assistantMessageEvent: { type: "thinking_delta", contentIndex: 0, delta: "analyze." },
+    });
+
+    // thinking_start AND the first thinking_delta must arrive immediately with 0ms delay!
+    assert.equal(received[0]?.type, "message_start");
+    assert.equal(received[1]?.type, "message_delta");
+    assert.deepEqual(received[1]?.delta, { type: "thinking_start", contentIndex: 0 });
+    assert.equal(received[2]?.type, "message_delta");
+    assert.deepEqual(received[2]?.delta, {
+      type: "thinking_delta",
+      contentIndex: 0,
+      delta: "Step 1: ",
+    });
+
+    // Server snapshot must already include BOTH deltas synchronously
+    const midSnap = live.getSnapshot().streamingMessage;
+    assert.ok(midSnap);
+    assert.deepEqual(midSnap.content[0], { type: "thinking", thinking: "Step 1: analyze." });
+
+    // thinking_end flushes buffered delta first, then emits thinking_end immediately
+    listener?.({
+      type: "message_update",
+      message: baseAsst,
+      assistantMessageEvent: { type: "thinking_end", contentIndex: 0, content: "Step 1: analyze." },
+    });
+    listener?.({
+      type: "message_update",
+      message: baseAsst,
+      assistantMessageEvent: { type: "text_start", contentIndex: 1 },
+    });
+    listener?.({
+      type: "message_update",
+      message: baseAsst,
+      assistantMessageEvent: { type: "text_delta", contentIndex: 1, delta: "Done!" },
+    });
+
+    // Replaying every received delta on client reducer matches server snapshot identically
+    let clientMsg = received[0].message as Parameters<typeof applyAssistantDelta>[0];
+    for (const ev of received.slice(1)) {
+      if (ev.type === "message_delta") {
+        clientMsg = applyAssistantDelta(clientMsg, ev.delta as Parameters<typeof applyAssistantDelta>[1]);
+      }
+    }
+    assert.deepEqual(clientMsg.content, [
+      { type: "thinking", thinking: "Step 1: analyze." },
+      { type: "text", text: "Done!" },
+    ]);
+
+    await live.dispose();
+  });
+
+  it("Stop returns promptly and resets wedged runtime if an extension hook hangs session.abort()", async () => {
+    const { LiveSession } = await import("../server/session-runtime.ts");
+    let disposed = false;
+    let agentAborted = false;
+
+    const fakeSession = {
+      sessionId: "stop-test-1",
+      sessionFile: "",
+      isStreaming: true,
+      isCompacting: false,
+      isRetrying: false,
+      isBashRunning: false,
+      agent: {
+        abort: () => {
+          agentAborted = true;
+        },
+      },
+      model: { provider: "local-qwen", id: "gotenks-large" },
+      thinkingLevel: "low",
+      sessionManager: {
+        getCwd: () => process.cwd(),
+        getSessionFile: () => "",
+        getHeader: () => ({ id: "stop-test-1", cwd: process.cwd(), timestamp: new Date().toISOString() }),
+        getSessionName: () => undefined,
+        getEntries: () => [],
+        getBranch: () => [],
+        getLeafId: () => null,
+        getEntry: () => undefined,
+      },
+      extensionRunner: {
+        getCommand: () => undefined,
+        getRegisteredCommands: () => [],
+      },
+      subscribe: () => () => {},
+      bindExtensions: async () => {},
+      clearQueue: () => ({ steering: [], followUp: [] }),
+      // Simulate hung turn_end extension hook that never settles abort()
+      abort: () => new Promise<void>(() => {}),
+      getContextUsage: () => undefined,
+      dispose: async () => {
+        disposed = true;
+      },
+    };
+
+    const live = new LiveSession(fakeSession as never, {
+      onRuntimeChange: () => {},
+      onSessionsChanged: () => {},
+      onDisposeSelf: () => {},
+      onExternalDiskChange: () => {},
+      onNewSessionFromExtension: async () => null,
+    });
+
+    const t0 = Date.now();
+    await live.stop();
+    const elapsed = Date.now() - t0;
+
+    assert.equal(agentAborted, true);
+    assert.ok(elapsed < 2500, `Expected stop() to settle within 2.5s, took ${elapsed}ms`);
+    assert.equal(disposed, true);
+  });
+
+  it("detects external .jsonl modifications made by a terminal Pi process while idle", async () => {
+    const { LiveSession } = await import("../server/session-runtime.ts");
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-extsync-"));
+    const sessionFile = path.join(tmpDir, "term-session.jsonl");
+    try {
+      fs.writeFileSync(
+        sessionFile,
+        `${JSON.stringify({
+          type: "session",
+          version: 3,
+          id: "term-sync-1",
+          timestamp: "2026-12-29T10:00:00.000Z",
+          cwd: tmpDir,
+        })}\n`,
+        "utf8",
+      );
+
+      let externalChanges = 0;
+      const fakeSession = {
+        sessionId: "term-sync-1",
+        sessionFile,
+        isStreaming: false,
+        isCompacting: false,
+        isRetrying: false,
+        isBashRunning: false,
+        model: { provider: "local-qwen", id: "gotenks-large" },
+        thinkingLevel: "low",
+        sessionManager: {
+          getCwd: () => tmpDir,
+          getSessionFile: () => sessionFile,
+          getHeader: () => ({ id: "term-sync-1", cwd: tmpDir, timestamp: "2026-12-29T10:00:00.000Z" }),
+          getSessionName: () => undefined,
+          getEntries: () => [],
+          getBranch: () => [],
+          getLeafId: () => null,
+          getEntry: () => undefined,
+        },
+        extensionRunner: {
+          getCommand: () => undefined,
+          getRegisteredCommands: () => [],
+        },
+        subscribe: () => () => {},
+        bindExtensions: async () => {},
+        getContextUsage: () => undefined,
+        dispose: async () => {},
+      };
+
+      const live = new LiveSession(fakeSession as never, {
+        onRuntimeChange: () => {},
+        onSessionsChanged: () => {},
+        onDisposeSelf: () => {},
+        onExternalDiskChange: () => {
+          externalChanges++;
+        },
+        onNewSessionFromExtension: async () => null,
+      });
+
+      assert.equal(live.hasExternalDiskChange(), false);
+
+      // Simulate an active browser tab watching the session
+      const unsub = live.subscribe(() => {});
+
+      // Simulate terminal `pi` CLI appending a toolResult & final assistant message
+      fs.appendFileSync(
+        sessionFile,
+        `${JSON.stringify({
+          type: "message",
+          id: "m2",
+          parentId: null,
+          timestamp: "2026-12-29T10:00:05.000Z",
+          message: { role: "assistant", content: [{ type: "text", text: "Finished in terminal" }], timestamp: 5 },
+        })}\n`,
+        "utf8",
+      );
+
+      assert.equal(live.hasExternalDiskChange(), true);
+
+      // Wait for debounced fs.watch callback (350ms)
+      await new Promise((r) => setTimeout(r, 600));
+      assert.ok(externalChanges >= 1, "Expected fs.watch to trigger onExternalDiskChange");
+
+      unsub();
+      await live.dispose();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("updates model and thinking level live over HTTP + SSE without spurious reload", async () => {
+    const { listLocalModels } = await import("../server/local-models.ts");
+    const models = listLocalModels();
+    if (models.length < 2) return;
+
+    const app = createPrettyPiServer();
+    await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const addr = app.server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      const cRes = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: process.cwd() }),
+      });
+      assert.equal(cRes.status, 201);
+      const created = (await cRes.json()) as { session: { id: string } };
+      const sid = created.session.id;
+
+      const targetModel = models.find((m) => m.supportedThinkingLevels.includes("medium")) ?? models[0];
+      const mRes = await fetch(`${base}/api/sessions/${sid}/model`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ provider: targetModel.provider, id: targetModel.id }),
+      });
+      assert.equal(mRes.status, 200);
+      const mBody = (await mRes.json()) as { model: { provider: string; id: string }; thinkingLevel: string };
+      assert.deepEqual(mBody.model, { provider: targetModel.provider, id: targetModel.id });
+
+      const nextLevel = targetModel.supportedThinkingLevels.includes("medium") ? "medium" : "off";
+      const tRes = await fetch(`${base}/api/sessions/${sid}/thinking`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ thinkingLevel: nextLevel }),
+      });
+      assert.equal(tRes.status, 200);
+      const tBody = (await tRes.json()) as { thinkingLevel: string };
+      assert.equal(tBody.thinkingLevel, nextLevel);
+
+      // Verify GET /api/sessions/:id reflects the exact updated model & thinkingLevel
+      const dRes = await fetch(`${base}/api/sessions/${sid}`);
+      const detail = (await dRes.json()) as { model: { provider: string; id: string }; thinkingLevel: string };
+      assert.deepEqual(detail.model, { provider: targetModel.provider, id: targetModel.id });
+      assert.equal(detail.thinkingLevel, nextLevel);
+    } finally {
+      await app.close();
+    }
+  });
+});

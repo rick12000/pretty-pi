@@ -1,0 +1,155 @@
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { getAgentDir } from "@earendil-works/pi-coding-agent";
+import type { AppSettings, RunningSendBehavior, ThemePreference } from "../shared/contracts.js";
+
+interface PersistedUiState {
+  settings: AppSettings;
+  archivedSessionIds: string[];
+  recentWorkspaces: string[];
+}
+
+const DEFAULT_SETTINGS: AppSettings = {
+  defaultRunningBehavior: "queue",
+  theme: "dark",
+  defaultCwd: os.homedir(),
+  idleTimeoutMinutes: 15,
+  maxConcurrentRuns: 0,
+  favoriteModels: [],
+};
+
+function stateFilePath(agentDir = getAgentDir()): string {
+  return path.join(agentDir, "pretty-pi-ui.json");
+}
+
+function sanitizeBehavior(v: unknown): RunningSendBehavior {
+  return v === "steer" ? "steer" : "queue";
+}
+
+function sanitizeTheme(v: unknown): ThemePreference {
+  return v === "light" || v === "system" ? v : "dark";
+}
+
+function sanitizeSettings(raw: unknown): AppSettings {
+  if (!raw || typeof raw !== "object") return { ...DEFAULT_SETTINGS };
+  const obj = raw as Record<string, unknown>;
+  const idle = typeof obj.idleTimeoutMinutes === "number" && Number.isFinite(obj.idleTimeoutMinutes)
+    ? Math.max(0, Math.min(240, Math.round(obj.idleTimeoutMinutes)))
+    : DEFAULT_SETTINGS.idleTimeoutMinutes;
+  const maxRuns = typeof obj.maxConcurrentRuns === "number" && Number.isFinite(obj.maxConcurrentRuns)
+    ? Math.max(0, Math.min(16, Math.round(obj.maxConcurrentRuns)))
+    : DEFAULT_SETTINGS.maxConcurrentRuns;
+  const defaultCwd =
+    typeof obj.defaultCwd === "string" && obj.defaultCwd.trim()
+      ? obj.defaultCwd.trim()
+      : os.homedir();
+  const favoriteModels = Array.isArray(obj.favoriteModels)
+    ? [...new Set(obj.favoriteModels.filter((m): m is string => typeof m === "string" && m.trim().length > 0))].slice(0, 64)
+    : [];
+  return {
+    defaultRunningBehavior: sanitizeBehavior(obj.defaultRunningBehavior),
+    theme: sanitizeTheme(obj.theme),
+    defaultCwd,
+    idleTimeoutMinutes: idle,
+    maxConcurrentRuns: maxRuns,
+    favoriteModels,
+  };
+}
+
+function readUiState(agentDir = getAgentDir()): PersistedUiState {
+  const file = stateFilePath(agentDir);
+  if (!fs.existsSync(file)) {
+    return {
+      settings: { ...DEFAULT_SETTINGS, defaultCwd: os.homedir() },
+      archivedSessionIds: [],
+      recentWorkspaces: [],
+    };
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<PersistedUiState>;
+    return {
+      settings: sanitizeSettings(parsed.settings),
+      archivedSessionIds: Array.isArray(parsed.archivedSessionIds)
+        ? parsed.archivedSessionIds.filter((id): id is string => typeof id === "string")
+        : [],
+      recentWorkspaces: Array.isArray(parsed.recentWorkspaces)
+        ? parsed.recentWorkspaces.filter((p): p is string => typeof p === "string")
+        : [],
+    };
+  } catch {
+    return {
+      settings: { ...DEFAULT_SETTINGS, defaultCwd: os.homedir() },
+      archivedSessionIds: [],
+      recentWorkspaces: [],
+    };
+  }
+}
+
+function writeUiState(state: PersistedUiState, agentDir = getAgentDir()): void {
+  const file = stateFilePath(agentDir);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { encoding: "utf8", mode: 0o600 });
+  try {
+    fs.renameSync(tmp, file);
+  } catch {
+    try {
+      if (fs.existsSync(file)) fs.unlinkSync(file);
+    } catch {
+      // ignore
+    }
+    fs.renameSync(tmp, file);
+  }
+}
+
+export function getAppSettings(agentDir = getAgentDir()): AppSettings {
+  return readUiState(agentDir).settings;
+}
+
+export function updateAppSettings(
+  patch: Partial<AppSettings>,
+  agentDir = getAgentDir(),
+): AppSettings {
+  const state = readUiState(agentDir);
+  state.settings = sanitizeSettings({ ...state.settings, ...patch });
+  writeUiState(state, agentDir);
+  return state.settings;
+}
+
+export function getArchivedSessionIds(agentDir = getAgentDir()): Set<string> {
+  return new Set(readUiState(agentDir).archivedSessionIds);
+}
+
+export function setSessionArchived(
+  sessionId: string,
+  archived: boolean,
+  agentDir = getAgentDir(),
+): boolean {
+  const state = readUiState(agentDir);
+  const set = new Set(state.archivedSessionIds);
+  if (archived) set.add(sessionId);
+  else set.delete(sessionId);
+  state.archivedSessionIds = [...set];
+  writeUiState(state, agentDir);
+  return archived;
+}
+
+export function removeArchivedSessionId(sessionId: string, agentDir = getAgentDir()): void {
+  const state = readUiState(agentDir);
+  if (!state.archivedSessionIds.includes(sessionId)) return;
+  state.archivedSessionIds = state.archivedSessionIds.filter((id) => id !== sessionId);
+  writeUiState(state, agentDir);
+}
+
+export function getRecentWorkspaces(agentDir = getAgentDir()): string[] {
+  return readUiState(agentDir).recentWorkspaces;
+}
+
+export function recordRecentWorkspace(cwd: string, agentDir = getAgentDir()): void {
+  if (!cwd) return;
+  const state = readUiState(agentDir);
+  const next = [cwd, ...state.recentWorkspaces.filter((p) => p.toLowerCase() !== cwd.toLowerCase())].slice(0, 12);
+  state.recentWorkspaces = next;
+  writeUiState(state, agentDir);
+}

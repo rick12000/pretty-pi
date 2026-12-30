@@ -1,0 +1,298 @@
+@import "tailwindcss";
+
+:root,
+html.dark {
+  color-scheme: dark;
+  --bg-canvas: #0d0f12;
+  --bg-sidebar: #111418;
+  --bg-surface: #161a20;
+  --bg-elevated: #1c212b;
+  --bg-hover: rgba(255, 255, 255, 0.065);
+  --bg-row-active: rgba(108, 140, 255, 0.12);
+  --bg-code: #0a0c0f;
+  --border-subtle: rgba(255, 255, 255, 0.075);
+  --border-strong: rgba(255, 255, 255, 0.13);
+  --text-primary: #eceff4;
+  --text-secondary: #9aa4b2;
+  --text-muted: #647082;
+  --accent: #5e7ee6;
+  --accent-hover: #6e8df0;
+  --accent-soft: rgba(94, 126, 230, 0.15);
+  --accent-btn-bg: rgba(94, 126, 230, 0.14);
+  --accent-btn-hover: rgba(94, 126, 230, 0.22);
+  --accent-btn-border: rgba(108, 140, 255, 0.28);
+  --accent-btn-text: #b7c8ff;
+  --steer: #d99126;
+  --steer-soft: rgba(217, 145, 38, 0.15);
+  --success: #10b981;
+  --success-soft: rgba(16, 185, 129, 0.14);
+  --danger: #ef4444;
+  --danger-soft: rgba(239, 68, 68, 0.14);
+  --diff-add-bg: rgba(16, 185, 129, 0.12);
+  --diff-add-text: #6ee7b7;
+  --diff-del-bg: rgba(239, 68, 68, 0.12);
+  --diff-del-text: #fca5a5;
+  --shadow-popover: 0 12px 36px rgba(0, 0, 0, 0.55), 0 0 0 1px var(--border-strong);
+}
+
+html.light {
+  color-scheme: light;
+  --bg-canvas: #faf9f7;
+  --bg-sidebar: #f2f0ec;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-hover: rgba(15, 23, 42, 0.055);
+  --bg-row-active: rgba(68, 101, 230, 0.1);
+  --bg-code: #f5f4f0;
+  --border-subtle: rgba(15, 23, 42, 0.085);
+  --border-strong: rgba(15, 23, 42, 0.15);
+  --text-primary: #14171c;
+  --text-secondary: #4c5564;
+  --text-muted: #7a8394;
+  --accent: #4465e6;
+  --accent-hover: #3554d1;
+  --accent-soft: rgba(68, 101, 230, 0.12);
+  --accent-btn-bg: rgba(68, 101, 230, 0.1);
+  --accent-btn-hover: rgba(68, 101, 230, 0.17);
+  --accent-btn-border: rgba(68, 101, 230, 0.25);
+  --accent-btn-text: #3250c2;
+  --steer: #d97706;
+  --steer-soft: rgba(217, 119, 6, 0.14);
+  --success: #059669;
+  --success-soft: rgba(5, 150, 105, 0.12);
+  --danger: #dc2626;
+  --danger-soft: rgba(220, 38, 38, 0.12);
+  --diff-add-bg: rgba(5, 150, 105, 0.1);
+  --diff-add-text: #065f46;
+  --diff-del-bg: rgba(220, 38, 38, 0.1);
+  --diff-del-text: #991b1b;
+  --shadow-popover: 0 10px 30px rgba(15, 23, 42, 0.14), 0 0 0 1px var(--border-strong);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: "Inter Variable", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  background: var(--bg-canvas);
+  color: var(--text-primary);
+  overflow: hidden;
+}
+
+code,
+pre,
+.font-mono {
+  font-family: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+/* Subtle custom scrollbars */
+::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 138, 155, 0.24);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 138, 155, 0.42);
+}
+
+/* Markdown prose styles */
+.pi-markdown {
+  font-size: 0.9375rem;
+  line-height: 1.65;
+  word-break: break-word;
+}
+.pi-markdown > *:first-child {
+  margin-top: 0;
+}
+.pi-markdown > *:last-child {
+  margin-bottom: 0;
+}
+.pi-markdown p {
+  margin: 0.65em 0;
+}
+.pi-markdown h1,
+.pi-markdown h2,
+.pi-markdown h3,
+.pi-markdown h4 {
+  font-weight: 600;
+  line-height: 1.3;
+  margin: 1.25em 0 0.5em;
+  letter-spacing: -0.015em;
+}
+.pi-markdown h1 {
+  font-size: 1.35rem;
+}
+.pi-markdown h2 {
+  font-size: 1.15rem;
+}
+.pi-markdown h3 {
+  font-size: 1.02rem;
+}
+.pi-markdown ul,
+.pi-markdown ol {
+  margin: 0.6em 0;
+  padding-left: 1.45rem;
+}
+.pi-markdown ul {
+  list-style-type: disc;
+}
+.pi-markdown ol {
+  list-style-type: decimal;
+}
+.pi-markdown li {
+  margin: 0.25em 0;
+}
+.pi-markdown li > input[type="checkbox"] {
+  margin-right: 0.45rem;
+  accent-color: var(--accent);
+}
+.pi-markdown blockquote {
+  margin: 0.75em 0;
+  padding: 0.25em 0 0.25em 0.9rem;
+  border-left: 2.5px solid var(--accent);
+  color: var(--text-secondary);
+}
+.pi-markdown hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 1.1rem 0;
+}
+.pi-markdown a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.pi-markdown :not(pre) > code {
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  padding: 0.12em 0.38em;
+  font-size: 0.85em;
+}
+.pi-markdown table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.85em 0;
+  font-size: 0.875rem;
+  display: block;
+  overflow-x: auto;
+}
+.pi-markdown th,
+.pi-markdown td {
+  border: 1px solid var(--border-subtle);
+  padding: 0.45rem 0.7rem;
+  text-align: left;
+}
+.pi-markdown th {
+  background: var(--bg-elevated);
+  font-weight: 600;
+}
+.pi-markdown .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.35rem 0;
+}
+
+/* Highlight.js token palette (offline, adaptive dark/light) */
+.hljs {
+  color: var(--text-primary);
+  background: transparent;
+}
+html.dark .hljs-keyword,
+html.dark .hljs-selector-tag,
+html.dark .hljs-built_in {
+  color: #c792ea;
+}
+html.dark .hljs-string,
+html.dark .hljs-attr {
+  color: #9ccc65;
+}
+html.dark .hljs-number,
+html.dark .hljs-literal {
+  color: #f78c6c;
+}
+html.dark .hljs-title,
+html.dark .hljs-function .hljs-title,
+html.dark .hljs-section {
+  color: #82aaff;
+}
+html.dark .hljs-comment,
+html.dark .hljs-quote {
+  color: #637085;
+  font-style: italic;
+}
+html.dark .hljs-type,
+html.dark .hljs-class .hljs-title {
+  color: #ffcb6b;
+}
+html.dark .hljs-addition {
+  color: var(--diff-add-text);
+  background: var(--diff-add-bg);
+}
+html.dark .hljs-deletion {
+  color: var(--diff-del-text);
+  background: var(--diff-del-bg);
+}
+
+html.light .hljs-keyword,
+html.light .hljs-selector-tag,
+html.light .hljs-built_in {
+  color: #7c3aed;
+}
+html.light .hljs-string,
+html.light .hljs-attr {
+  color: #047857;
+}
+html.light .hljs-number,
+html.light .hljs-literal {
+  color: #c2410c;
+}
+html.light .hljs-title,
+html.light .hljs-function .hljs-title,
+html.light .hljs-section {
+  color: #1d4ed8;
+}
+html.light .hljs-comment,
+html.light .hljs-quote {
+  color: #6b7280;
+  font-style: italic;
+}
+html.light .hljs-type,
+html.light .hljs-class .hljs-title {
+  color: #b45309;
+}
+html.light .hljs-addition {
+  color: var(--diff-add-text);
+  background: var(--diff-add-bg);
+}
+html.light .hljs-deletion {
+  color: var(--diff-del-text);
+  background: var(--diff-del-bg);
+}
+
+@keyframes pulseDot {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+.animate-pulse-dot {
+  animation: pulseDot 1.4s ease-in-out infinite;
+}
