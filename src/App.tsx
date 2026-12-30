@@ -631,7 +631,6 @@ export function App() {
           <button
             type="button"
             onClick={() => setSidebarOpen(true)}
-            title="Show sidebar (Ctrl+B)"
             aria-label="Show sidebar"
             className="absolute top-3 left-3 z-30 p-1.5 rounded-lg bg-[var(--bg-surface)]/90 border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
           >
@@ -647,7 +646,6 @@ export function App() {
               type="button"
               onClick={handleToggleIncognito}
               aria-pressed={isEphemeralView}
-              title={isEphemeralView ? "Exit ephemeral chat" : "Start ephemeral chat"}
               aria-label={isEphemeralView ? "Exit ephemeral chat" : "Start ephemeral chat"}
               className={`absolute top-3 right-3 z-30 p-1.5 rounded-lg border transition-colors ${
                 isEphemeralView

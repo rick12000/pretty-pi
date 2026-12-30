@@ -189,7 +189,6 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           onClick={onCollapseSidebar}
-          title="Hide sidebar (Ctrl+B)"
           aria-label="Hide sidebar"
           className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0"
         >
@@ -203,7 +202,6 @@ export const Sidebar = memo(function Sidebar({
           <button
             type="button"
             onClick={() => onNewSession()}
-            title={`New Conversation in ${newSessionWorkspace || "default workspace"}`}
             className="inline-flex items-center justify-center gap-1.5 px-2.5 text-xs font-medium text-white hover:bg-white/10 transition-colors shrink-0"
           >
             <Plus className="w-3.5 h-3.5 shrink-0 stroke-[2.25]" />
@@ -213,7 +211,6 @@ export const Sidebar = memo(function Sidebar({
           <button
             type="button"
             onClick={onOpenDirectoryPicker}
-            title={`Workspace for new conversations: ${newSessionWorkspace || "Not set"} (click to change)`}
             aria-label="Change workspace folder for new conversations"
             className="flex-1 min-w-0 inline-flex items-center justify-center gap-1 px-2 text-[11px] font-medium text-white/90 hover:text-white hover:bg-white/10 transition-colors"
           >
@@ -331,7 +328,6 @@ export const Sidebar = memo(function Sidebar({
                     type="button"
                     onClick={() => toggleProject(key)}
                     className="flex items-center gap-1 text-[11px] font-medium text-[var(--text-muted)] hover:text-[var(--text-secondary)] min-w-0"
-                    title={group.cwd}
                   >
                     {isCollapsed ? (
                       <ChevronRight className="w-3 h-3 shrink-0" />
@@ -343,7 +339,7 @@ export const Sidebar = memo(function Sidebar({
                   <button
                     type="button"
                     onClick={() => onNewSession(group.cwd)}
-                    title={`New conversation in ${group.projectName}`}
+                    aria-label={`New conversation in ${group.projectName}`}
                     className="opacity-0 group-hover:opacity-100 w-5 h-5 flex items-center justify-center rounded text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-opacity shrink-0"
                   >
                     <Plus className="w-3 h-3" />
@@ -385,17 +381,17 @@ export const Sidebar = memo(function Sidebar({
                             {isRunning ? (
                               <span
                                 className="w-2 h-2 rounded-full bg-[var(--accent)] animate-pulse-dot"
-                                title="Agent running"
+                                aria-label="Agent running"
                               />
                             ) : isAwaiting ? (
                               <span
                                 className="w-2 h-2 rounded-full bg-[var(--steer)] animate-pulse-dot"
-                                title="Awaiting your input"
+                                aria-label="Awaiting your input"
                               />
                             ) : isError ? (
                               <span
                                 className="w-2 h-2 rounded-full bg-[var(--danger)]"
-                                title={session.runtime.lastError || "Last run failed"}
+                                aria-label={session.runtime.lastError || "Last run failed"}
                               />
                             ) : session.parentSessionId ? (
                               <GitFork
@@ -544,7 +540,6 @@ export const Sidebar = memo(function Sidebar({
         <button
           type="button"
           onClick={onOpenSettings}
-          title="Settings"
           className="flex-1 inline-flex items-center gap-2 px-2 py-1.5 rounded-lg text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
         >
           <Settings className="w-3.5 h-3.5 text-[var(--text-muted)]" />

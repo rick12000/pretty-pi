@@ -103,7 +103,6 @@ export function DirectoryPickerModal({
                   type="button"
                   onClick={() => onSelect(dir)}
                   className="text-xs px-2 py-1 rounded-md bg-[var(--bg-elevated)] border border-[var(--border-subtle)] hover:border-[var(--accent)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] truncate max-w-[220px]"
-                  title={dir}
                 >
                   {dir.split(/[\\/]/).filter(Boolean).pop() || dir}
                 </button>
@@ -145,7 +144,7 @@ export function DirectoryPickerModal({
         </div>
 
         <div className="px-4 py-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-3 bg-[var(--bg-sidebar)]">
-          <div className="text-xs font-mono text-[var(--text-secondary)] truncate" title={manualInput.trim() || currentPath}>
+          <div className="text-xs font-mono text-[var(--text-secondary)] truncate">
             {manualInput.trim() || currentPath}
           </div>
           <button

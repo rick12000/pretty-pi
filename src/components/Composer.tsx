@@ -445,7 +445,7 @@ export function Composer({
                 <button
                   type="button"
                   onClick={() => void onRemoveQueued(item.id)}
-                  title="Remove pending message"
+                  aria-label="Remove pending message"
                   className="p-0.5 rounded hover:bg-black/15 text-[var(--text-secondary)] hover:text-[var(--text-primary)] shrink-0"
                 >
                   <X className="w-3.5 h-3.5" />
@@ -662,7 +662,7 @@ export function Composer({
             <button
               type="button"
               onClick={() => fileInputRef.current?.click()}
-              title="Attach image"
+              aria-label="Attach image"
               className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0"
             >
               <Paperclip className="w-4 h-4" />
@@ -681,7 +681,6 @@ export function Composer({
                   setModelFilter("");
                 }}
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] transition-colors max-w-[190px]"
-                title={currentModel ? `${currentModel.provider}/${currentModel.id}` : "Select local model"}
               >
                 <span className="truncate font-mono text-[11.5px]">
                   {currentModel?.id || "Select model"}
@@ -741,7 +740,6 @@ export function Composer({
                                 e.stopPropagation();
                                 onToggleFavoriteModel(key);
                               }}
-                              title={isFav ? "Remove from favorites" : "Add to favorites"}
                               aria-label={`${isFav ? "Remove" : "Add"} ${m.id} ${isFav ? "from" : "to"} favorites`}
                               className={`pl-2 pr-1 py-1.5 transition-colors shrink-0 ${
                                 isFav
@@ -818,7 +816,6 @@ export function Composer({
                   setSendMenuOpen(false);
                 }}
                 className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-xs text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] transition-colors"
-                title="Reasoning effort level"
               >
                 <Brain className="w-3 h-3 text-[var(--accent)]" />
                 <span className="capitalize text-[11.5px]">{thinkingLevel}</span>
@@ -1026,7 +1023,6 @@ export function Composer({
               <button
                 type="button"
                 onClick={() => void onStop()}
-                title="Stop active execution"
                 aria-label="Stop execution"
                 className="inline-flex items-center justify-center w-8 h-8 rounded-lg bg-[var(--danger-soft)] border border-[var(--danger)]/40 text-[var(--danger)] hover:bg-[var(--danger)] hover:text-white transition-colors"
               >
@@ -1047,13 +1043,6 @@ export function Composer({
                     type="button"
                     disabled={!canSend}
                     onClick={() => void handleSubmit()}
-                    title={
-                      isRunning
-                        ? behavior === "steer"
-                          ? "Steer active run"
-                          : "Queue follow-up message"
-                        : `Send message (${behavior === "steer" ? "Steer" : "Queue"} while running)`
-                    }
                     aria-label={
                       isRunning
                         ? behavior === "steer"
@@ -1090,7 +1079,6 @@ export function Composer({
                       setContextPopoverOpen(false);
                       setContextPopoverPinned(false);
                     }}
-                    title={`Send options (currently: ${behavior === "steer" ? "Steer" : "Queue"})`}
                     aria-label="Send options"
                     aria-expanded={sendMenuOpen}
                     className={`inline-flex items-center justify-center px-1.5 rounded-r-lg transition-colors ${

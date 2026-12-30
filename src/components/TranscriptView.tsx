@@ -124,12 +124,12 @@ function extractPlainText(msg: DisplayMessage): string {
     .join("\n\n");
 }
 
-function CopyIconButton({ text, title = "Copy" }: { text: string; title?: string }) {
+function CopyIconButton({ text, label = "Copy" }: { text: string; label?: string }) {
   const [copied, setCopied] = useState(false);
   return (
     <button
       type="button"
-      title={title}
+      aria-label={label}
       onClick={() => {
         void navigator.clipboard.writeText(text).then(() => {
           setCopied(true);
@@ -217,7 +217,7 @@ const UserMessageRow = memo(function UserMessageRow({
                 )
               }
               className="p-0.5 hover:text-[var(--text-primary)] disabled:opacity-30"
-              title="Previous branch"
+              aria-label="Previous branch"
             >
               <ChevronLeft className="w-3 h-3" />
             </button>
@@ -235,7 +235,7 @@ const UserMessageRow = memo(function UserMessageRow({
                 )
               }
               className="p-0.5 hover:text-[var(--text-primary)] disabled:opacity-30"
-              title="Next branch"
+              aria-label="Next branch"
             >
               <ChevronRight className="w-3 h-3" />
             </button>
@@ -244,12 +244,12 @@ const UserMessageRow = memo(function UserMessageRow({
 
         {!isOptimistic && (
           <div className="opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-0.5">
-            {text && <CopyIconButton text={text} title="Copy message" />}
+            {text && <CopyIconButton text={text} label="Copy message" />}
             {!isRunning && (
               <button
                 type="button"
                 onClick={() => onEditMessage(msg)}
-                title="Edit and resubmit (creates branch)"
+                aria-label="Edit and resubmit"
                 className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
               >
                 <Pencil className="w-3.5 h-3.5" />
@@ -259,7 +259,7 @@ const UserMessageRow = memo(function UserMessageRow({
               <button
                 type="button"
                 onClick={() => onForkFromMessage(msg)}
-                title="Fork into a new conversation from here"
+                aria-label="Fork into a new conversation from here"
                 className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
               >
                 <GitFork className="w-3.5 h-3.5" />
@@ -377,12 +377,12 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
       {/* Per-round finished response actions (always visible at the end of every finished agent round) */}
       {showRoundFooter && (
         <div className="mt-2 pt-1 flex items-center gap-1 text-[var(--text-muted)]">
-          {roundEndCopyText && <CopyIconButton text={roundEndCopyText} title="Copy response" />}
+          {roundEndCopyText && <CopyIconButton text={roundEndCopyText} label="Copy response" />}
           {!ephemeral && (
             <button
               type="button"
               onClick={() => onForkAtResponse(msg)}
-              title="Fork into a new conversation from this response"
+              aria-label="Fork into a new conversation from this response"
               className="inline-flex items-center gap-1 px-1.5 py-1 rounded-md text-[11.5px] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
             >
               <GitFork className="w-3.5 h-3.5" />
