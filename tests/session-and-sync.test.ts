@@ -771,11 +771,11 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
     const base = `http://127.0.0.1:${port}`;
 
     try {
-      // 1. Stacked ephemeral + noWebAccess session
+      // 1. Default omitted noWebAccess disables web/subagent tools safely
       const resNoWeb = await fetch(`${base}/api/sessions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true, noWebAccess: true }),
+        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
       });
       assert.equal(resNoWeb.status, 201);
       const bodyNoWeb = (await resNoWeb.json()) as {

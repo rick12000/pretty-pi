@@ -358,7 +358,7 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
         model: body.model,
         thinkingLevel: body.thinkingLevel,
         ephemeral: body.ephemeral === true,
-        noWebAccess: body.noWebAccess === true,
+        noWebAccess: body.noWebAccess !== false,
       });
       const detail = await buildSessionDetail(live.id);
       sendJson(res, 201, { session: detail.session, detail });

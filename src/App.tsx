@@ -80,7 +80,7 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [draftEphemeral, setDraftEphemeral] = useState(false);
-  const [draftNoWebAccess, setDraftNoWebAccess] = useState(false);
+  const [draftNoWebAccess, setDraftNoWebAccess] = useState(true);
   const [ephemeralSessionId, setEphemeralSessionId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
@@ -239,7 +239,7 @@ export function App() {
         disposeCurrentEphemeralIfAny();
       }
       setDraftEphemeral(false);
-      setDraftNoWebAccess(false);
+      setDraftNoWebAccess(true);
       setDrafts((prev) => {
         if (!Object.prototype.hasOwnProperty.call(prev, "__ephemeral__")) return prev;
         const next = { ...prev };
@@ -262,6 +262,7 @@ export function App() {
       delete next.__ephemeral__;
       return next;
     });
+    setDraftNoWebAccess(true);
     if (inEphemeralMode) {
       if (activeEphemeralIdRef.current) {
         disposeCurrentEphemeralIfAny();
@@ -282,7 +283,7 @@ export function App() {
         disposeCurrentEphemeralIfAny();
       }
       setDraftEphemeral(false);
-      setDraftNoWebAccess(false);
+      setDraftNoWebAccess(true);
       setDrafts((prev) => {
         if (!Object.prototype.hasOwnProperty.call(prev, "__ephemeral__")) return prev;
         const next = { ...prev };
@@ -352,7 +353,9 @@ export function App() {
           ...(pendingModel ? { model: pendingModel } : {}),
           ...(pendingThinking ? { thinkingLevel: pendingThinking } : {}),
           ...(isEphemeral ? { ephemeral: true } : {}),
-          ...(isNoWebAccess ? { noWebAccess: true } : {}),
+          ...(workspace.capabilities?.webAccessControl.available
+            ? { noWebAccess: isNoWebAccess }
+            : {}),
         });
         targetId = created.session.id;
         createdFresh = true;
