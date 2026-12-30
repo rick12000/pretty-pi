@@ -36,28 +36,6 @@ import type {
 import { THINKING_LEVELS } from "@shared/contracts";
 import { api } from "../api";
 
-function GlobeOffIcon({ className = "w-3 h-3" }: { className?: string }) {
-  return (
-    <svg
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.9"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      className={className}
-      aria-hidden="true"
-    >
-      <circle cx="12" cy="12" r="9" />
-      <path d="M3.6 9h6.2m4.4 0h6.2" />
-      <path d="M3.6 15h10.2m4.4 0h2.2" />
-      <path d="M12 3a14 14 0 0 1 3.7 9" />
-      <path d="M12 21a14 14 0 0 1-3.7-9c0-1.1.1-2.1.4-3.1" />
-      <path d="M3 3l18 18" />
-    </svg>
-  );
-}
-
 export interface SessionTokenTotals {
   input: number;
   output: number;
@@ -886,24 +864,26 @@ export function Composer({
                 <button
                   type="button"
                   onClick={() => onToggleNoWebAccess?.()}
-                  aria-pressed={noWebAccess}
+                  aria-pressed={!noWebAccess}
                   aria-label={
                     noWebAccess
                       ? "Web tools disabled for new chat (click to enable)"
                       : "Web tools enabled for new chat (click to disable)"
                   }
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors shrink-0 ${
+                  className={`relative overflow-hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors shrink-0 ${
                     noWebAccess
-                      ? "bg-[var(--steer-soft)] border-[var(--steer)]/40 text-[var(--steer)] hover:opacity-90"
-                      : "border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                      ? "border-[var(--border-subtle)] text-[var(--text-muted)] opacity-65 hover:opacity-90 hover:bg-[var(--bg-hover)]"
+                      : "bg-[var(--accent-soft)] border-[var(--accent)]/45 text-[var(--accent-btn-text)] hover:opacity-90"
                   }`}
                 >
-                  {noWebAccess ? (
-                    <GlobeOffIcon className="w-3 h-3 shrink-0" />
-                  ) : (
-                    <Globe className="w-3 h-3 shrink-0" />
+                  <Globe className="w-3 h-3 shrink-0" />
+                  <span>Web</span>
+                  {noWebAccess && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-1/2 top-1/2 w-[125%] h-[1.5px] -translate-x-1/2 -translate-y-1/2 -rotate-[18deg] bg-[var(--text-muted)]/85"
+                    />
                   )}
-                  <span>{noWebAccess ? "No web" : "Web"}</span>
                 </button>
               ) : (
                 <span
@@ -912,19 +892,21 @@ export function Composer({
                       ? "Web tools disabled and locked for this conversation"
                       : "Web tools enabled and locked for this conversation"
                   }
-                  className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border cursor-default select-none shrink-0 ${
+                  className={`relative overflow-hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border cursor-default select-none shrink-0 ${
                     noWebAccess
-                      ? "bg-[var(--steer-soft)]/70 border-[var(--steer)]/30 text-[var(--steer)]/90"
-                      : "border-[var(--border-subtle)]/70 text-[var(--text-muted)]/85"
+                      ? "border-[var(--border-subtle)]/70 text-[var(--text-muted)] opacity-60"
+                      : "bg-[var(--accent-soft)]/80 border-[var(--accent)]/35 text-[var(--accent-btn-text)]/90"
                   }`}
                 >
-                  {noWebAccess ? (
-                    <GlobeOffIcon className="w-3 h-3 shrink-0" />
-                  ) : (
-                    <Globe className="w-3 h-3 shrink-0" />
-                  )}
-                  <span>{noWebAccess ? "No web" : "Web"}</span>
+                  <Globe className="w-3 h-3 shrink-0" />
+                  <span>Web</span>
                   <Lock className="w-2.5 h-2.5 opacity-70 shrink-0" />
+                  {noWebAccess && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-1/2 top-1/2 w-[125%] h-[1.5px] -translate-x-1/2 -translate-y-1/2 -rotate-[18deg] bg-[var(--text-muted)]/80"
+                    />
+                  )}
                 </span>
               ))}
 
