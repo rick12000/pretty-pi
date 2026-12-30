@@ -1,24 +1,28 @@
 import {
+  IDLE_SEQUENCE,
   PET_ATLAS_COLS,
   PET_ATLAS_ROWS,
   PET_CELL_SIZE,
-  PET_DISPLAY_SCALE,
+  PET_FADE_MS,
   PET_FOOT_OFFSET,
   PET_METADATA,
   PET_SLEEP_TIMEOUT_MS,
-  type FrameStep,
+  READING_SEQUENCE,
+  SLEEP_DURATIONS,
   type PetMeta,
   type PetVariant,
 } from "./pet-config";
 
-type PetState = "enter" | "idle" | "walk" | "sleep" | "surprised" | "reading";
+type PetState = "idle" | "walk" | "sleep" | "surprised" | "reading";
 
 const ROW_IDLE = 0;
 const ROW_WALK = 1;
 const ROW_SLEEP = 2;
-const ROW_ENTER = 3;
+const ROW_READING = 3;
 
 const WALK_FRAMES = 12;
+const WALK_CYCLES_PER_PATROL = 3;
+
 const SURPRISE_STEPS: ReadonlyArray<{
   frame: number;
   ms: number;
@@ -29,15 +33,14 @@ const SURPRISE_STEPS: ReadonlyArray<{
   { frame: 4, ms: 130, lift: -0.38 },
   { frame: 4, ms: 115, lift: -0.24 },
   { frame: 2, ms: 130, lift: -0.05 },
-  { frame: 5, ms: 140, lift: 0 },
+  { frame: 5, ms: 135, lift: 0 },
 ];
 
 const clamp = (n: number, min: number, max: number) => Math.max(min, Math.min(max, n));
-const randInt = (min: number, max: number) => min + Math.floor(Math.random() * (max - min + 1));
 
 /**
- * Self-contained single-timer sprite companion engine that walks along the top
- * edge of the composer. Zero polling loops, zero canvas, zero harness coupling.
+ * Self-contained, deterministic sprite companion engine along the top edge of
+ * the composer. No autonomy roulette, no jump enter/exit arcs, zero polling.
  */
 export class PetEngine {
   private readonly track: HTMLElement;
@@ -50,25 +53,18 @@ export class PetEngine {
   private readonly motionQuery: MediaQueryList;
 
   private variant: PetVariant;
-  private scale = PET_DISPLAY_SCALE;
-  private size = PET_CELL_SIZE * PET_DISPLAY_SCALE;
+  private readonly size = PET_CELL_SIZE;
   private limit = 0;
   private x = 0;
   private dir: -1 | 1 = -1;
 
   private state: PetState = "idle";
   private index = 0;
-  private sequence: readonly FrameStep[] = [];
-  private idleLoopsLeft = 1;
-  private walkCyclesLeft = 0;
-  private jumpFrom = 0;
-  private jumpTravel = 0;
-  private readingDir: -1 | 1 = 1;
-  private readingStepTick = 0;
-
+  private walkCyclesLeft = WALK_CYCLES_PER_PATROL;
   private isRunning = false;
   private lastActivityAt = Date.now();
   private timer: ReturnType<typeof setTimeout> | null = null;
+  private fadeTimer: ReturnType<typeof setTimeout> | null = null;
   private hidden = document.hidden;
   private destroyed = false;
 
@@ -118,15 +114,39 @@ export class PetEngine {
     this.applyAtlas();
     this.x = this.limit * 0.48;
     this.applyHorizontal(false, 0);
-    this.startEnter();
+    this.draw(ROW_IDLE, 0);
+
+    // Smooth fade-in
+    requestAnimationFrame(() => {
+      if (!this.destroyed) this.viewport.classList.add("is-visible");
+    });
+
+    this.startCurrentDefault();
   }
 
   setVariant(next: PetVariant): void {
     if (this.variant === next || this.destroyed) return;
     this.variant = next;
-    this.applyAtlas();
     this.markActivity();
-    this.startEnter();
+    if (this.fadeTimer !== null) clearTimeout(this.fadeTimer);
+
+    if (this.motionQuery.matches) {
+      this.applyAtlas();
+      this.draw(this.isRunning ? ROW_READING : ROW_IDLE, 0);
+      return;
+    }
+
+    // Smooth cross-fade swap (no jump animation)
+    this.viewport.classList.remove("is-visible");
+    this.fadeTimer = setTimeout(() => {
+      this.fadeTimer = null;
+      if (this.destroyed) return;
+      this.applyAtlas();
+      this.startCurrentDefault();
+      requestAnimationFrame(() => {
+        if (!this.destroyed) this.viewport.classList.add("is-visible");
+      });
+    }, PET_FADE_MS);
   }
 
   setRunning(running: boolean): void {
@@ -135,10 +155,7 @@ export class PetEngine {
     this.markActivity();
 
     if (running) {
-      // Keep an active enter or surprised animation running — it will chain into reading
-      if (this.state !== "enter" && this.state !== "surprised") {
-        this.startReading();
-      }
+      if (this.state !== "surprised") this.startReading();
     } else if (this.state === "reading") {
       this.startIdle();
     }
@@ -147,13 +164,31 @@ export class PetEngine {
   triggerSend(): void {
     if (this.destroyed) return;
     this.markActivity();
-    if (this.state === "enter") return;
     this.startSurprised();
+  }
+
+  fadeOut(onDone: () => void): void {
+    if (this.destroyed) return;
+    this.clearTimer();
+    if (this.fadeTimer !== null) clearTimeout(this.fadeTimer);
+    if (this.motionQuery.matches) {
+      onDone();
+      return;
+    }
+    this.viewport.classList.remove("is-visible");
+    this.fadeTimer = setTimeout(() => {
+      this.fadeTimer = null;
+      onDone();
+    }, PET_FADE_MS);
   }
 
   destroy(): void {
     this.destroyed = true;
     this.clearTimer();
+    if (this.fadeTimer !== null) {
+      clearTimeout(this.fadeTimer);
+      this.fadeTimer = null;
+    }
     this.resizeObserver.disconnect();
     document.removeEventListener("visibilitychange", this.onVisibilityChange);
     this.motionQuery.removeEventListener?.("change", this.onMotionChange);
@@ -170,6 +205,10 @@ export class PetEngine {
 
   private markActivity(): void {
     this.lastActivityAt = Date.now();
+  }
+
+  private shouldSleep(): boolean {
+    return !this.isRunning && Date.now() - this.lastActivityAt >= PET_SLEEP_TIMEOUT_MS;
   }
 
   private clearTimer(): void {
@@ -189,10 +228,9 @@ export class PetEngine {
   }
 
   private applyDimensions(): void {
-    this.size = PET_CELL_SIZE * this.scale;
     this.host.style.width = `${this.size}px`;
     this.host.style.height = `${this.size}px`;
-    this.host.style.bottom = `${-PET_FOOT_OFFSET * this.scale}px`;
+    this.host.style.bottom = `${-PET_FOOT_OFFSET}px`;
     this.sprite.style.width = `${this.size}px`;
     this.sprite.style.height = `${this.size}px`;
     this.sprite.style.backgroundSize = `${PET_ATLAS_COLS * this.size}px ${PET_ATLAS_ROWS * this.size}px`;
@@ -237,7 +275,6 @@ export class PetEngine {
   private showBangEmote(): void {
     this.emote.className = "pet-emote";
     this.emote.textContent = "!";
-    // Force restart CSS animation cleanly
     void this.emote.offsetWidth;
     this.emote.className = "pet-emote pet-emote-bang";
   }
@@ -247,66 +284,22 @@ export class PetEngine {
     this.emote.textContent = "z";
   }
 
+  private startCurrentDefault(): void {
+    if (this.isRunning) this.startReading();
+    else this.startIdle();
+  }
+
   private syncPlayback(): void {
     this.clearTimer();
     if (this.paused()) {
       this.applyHorizontal(false, 0);
       this.applyLift(0, false, 0);
       this.clearEmote();
-      this.draw(ROW_IDLE, 0);
+      this.draw(this.isRunning ? ROW_READING : ROW_IDLE, this.isRunning ? 2 : 0);
       return;
     }
     this.markActivity();
-    if (this.isRunning) {
-      this.startReading();
-    } else {
-      this.startIdle();
-    }
-  }
-
-  private startEnter(): void {
-    this.clearTimer();
-    this.clearEmote();
-    this.state = "enter";
-    this.index = 0;
-
-    if (this.motionQuery.matches) {
-      this.applyLift(0, false, 0);
-      this.draw(ROW_IDLE, 0);
-      this.state = "idle";
-      return;
-    }
-
-    const enter = this.meta().enter;
-    const desired = enter.jumpDistance * this.size;
-    let available = this.dir === 1 ? this.limit - this.x : this.x;
-    const opposite = this.dir === 1 ? this.x : this.limit - this.x;
-    if (available < desired && opposite > available) {
-      this.applyFacing((this.dir === 1 ? -1 : 1) as -1 | 1);
-      available = opposite;
-    }
-    this.jumpFrom = this.x;
-    this.jumpTravel = Math.max(0, Math.min(desired, available));
-    this.applyLift(enter.vertical[0], false, 0);
-    this.stepEnter();
-  }
-
-  private stepEnter(): void {
-    const enter = this.meta().enter;
-    if (this.index >= enter.frames.length) {
-      this.applyLift(0, false, 0);
-      this.applyFacing(this.dir);
-      if (this.isRunning) this.startReading();
-      else this.startIdle();
-      return;
-    }
-    const ms = enter.durations[this.index];
-    this.draw(ROW_ENTER, enter.frames[this.index]);
-    this.x = clamp(this.jumpFrom + this.dir * this.jumpTravel * enter.horizontal[this.index], 0, this.limit);
-    this.applyHorizontal(true, ms);
-    this.applyLift(enter.vertical[this.index], true, ms);
-    this.index++;
-    this.schedule(ms, () => this.stepEnter());
+    this.startCurrentDefault();
   }
 
   private startSurprised(): void {
@@ -326,25 +319,28 @@ export class PetEngine {
     if (this.index >= SURPRISE_STEPS.length) {
       this.applyLift(0, false, 0);
       this.applyFacing(this.dir);
-      if (this.isRunning) this.startReading();
-      else this.startIdle();
+      this.startCurrentDefault();
       return;
     }
-    const step = SURPRISE_STEPS[this.index];
+    const step = SURPRISE_STEPS[this.index++];
     this.draw(ROW_IDLE, step.frame);
     this.applyFacing(this.dir, step.squash ?? "");
     this.applyLift(step.lift, true, step.ms);
-    this.index++;
     this.schedule(step.ms, () => this.stepSurprised());
   }
 
+  /**
+   * Reading mode: stays planted horizontally, turns BACK toward the viewer so
+   * the companion faces the text above it, and pans only its head left-to-right.
+   */
   private startReading(): void {
     this.clearTimer();
     this.clearEmote();
     this.state = "reading";
-    this.readingDir = 1;
-    this.readingStepTick = 0;
+    this.index = 0;
+    this.applyHorizontal(false, 0);
     this.applyLift(0, false, 0);
+    this.sprite.style.transform = "scaleX(1)";
     this.stepReading();
   }
 
@@ -353,34 +349,10 @@ export class PetEngine {
       this.startIdle();
       return;
     }
-    const margin = Math.min(28, this.limit * 0.08);
-    const minX = margin;
-    const maxX = Math.max(minX, this.limit - margin);
-
-    // Occasional subtle blink simulating a line break while scanning left-to-right
-    const isLineWrap = this.x >= maxX - 1;
-    if (isLineWrap && maxX > minX + 12) {
-      this.draw(ROW_IDLE, 3);
-      this.applyFacing(1);
-      this.applyLift(0, false, 0);
-      this.x = minX;
-      this.applyHorizontal(true, 420);
-      this.schedule(440, () => this.stepReading());
-      return;
-    }
-
-    const stepPx = maxX > minX ? 14 : 0;
-    const ms = 240;
-    const poseFrame = this.readingStepTick % 3 === 1 ? 1 : 2; // upward reading gaze
-    const bob = this.readingStepTick % 2 === 0 ? 0 : -0.04;
-    this.readingStepTick++;
-
-    this.draw(ROW_IDLE, poseFrame);
-    this.applyFacing(this.readingDir);
-    this.x = clamp(this.x + this.readingDir * stepPx, minX, maxX);
-    this.applyHorizontal(true, ms);
-    this.applyLift(bob, true, ms);
-    this.schedule(ms, () => this.stepReading());
+    const step = READING_SEQUENCE[this.index % READING_SEQUENCE.length];
+    this.index++;
+    this.draw(ROW_READING, step.frame);
+    this.schedule(step.ms, () => this.stepReading());
   }
 
   private startIdle(): void {
@@ -390,9 +362,6 @@ export class PetEngine {
     this.index = 0;
     this.applyLift(0, false, 0);
     this.applyFacing(this.dir);
-    const options = this.meta().idleSequences;
-    this.sequence = options[Math.floor(Math.random() * options.length)];
-    this.idleLoopsLeft = randInt(1, 2);
     this.stepIdle();
   }
 
@@ -401,18 +370,16 @@ export class PetEngine {
       this.startSleep();
       return;
     }
-    if (this.index >= this.sequence.length) {
-      if (--this.idleLoopsLeft <= 0) {
-        this.chooseAutonomousAction();
+    if (this.index >= IDLE_SEQUENCE.length) {
+      if (this.limit > this.meta().stridePixels) {
+        this.startWalk();
         return;
       }
       this.index = 0;
-      const options = this.meta().idleSequences;
-      this.sequence = options[Math.floor(Math.random() * options.length)];
     }
-    const item = this.sequence[this.index++];
-    this.draw(ROW_IDLE, item.frame);
-    this.schedule(item.ms, () => this.stepIdle());
+    const step = IDLE_SEQUENCE[this.index++];
+    this.draw(ROW_IDLE, step.frame);
+    this.schedule(step.ms, () => this.stepIdle());
   }
 
   private startWalk(): void {
@@ -420,14 +387,14 @@ export class PetEngine {
     this.clearEmote();
     this.state = "walk";
     this.index = 0;
-    this.walkCyclesLeft = randInt(2, 5);
+    this.walkCyclesLeft = WALK_CYCLES_PER_PATROL;
     this.applyLift(0, false, 0);
     this.ensureWalkRoom();
     this.stepWalk();
   }
 
   private ensureWalkRoom(): void {
-    const stride = this.meta().stridePixels * this.scale;
+    const stride = this.meta().stridePixels;
     if (this.dir === 1 && this.limit - this.x < stride) this.applyFacing(-1);
     else if (this.dir === -1 && this.x < stride) this.applyFacing(1);
     else this.applyFacing(this.dir);
@@ -449,8 +416,7 @@ export class PetEngine {
     const meta = this.meta();
     const ms = meta.walkDurationMs;
     this.draw(ROW_WALK, this.index);
-    const step = meta.rootMotion * this.scale;
-    this.x = clamp(this.x + this.dir * step, 0, this.limit);
+    this.x = clamp(this.x + this.dir * meta.rootMotion, 0, this.limit);
     this.applyHorizontal(true, ms);
     this.index++;
     this.schedule(ms, () => this.stepWalk());
@@ -467,32 +433,20 @@ export class PetEngine {
   }
 
   private stepSleep(): void {
-    const durations = this.meta().sleepDurations;
-    if (this.index >= durations.length) {
-      // Loop peaceful breathing frames (2..5) until woken by user or AI activity
-      this.index = 2;
+    if (this.index >= SLEEP_DURATIONS.length) {
+      this.index = 2; // loop peaceful breathing frames 2..5
     }
-    const ms = durations[this.index];
+    const ms = SLEEP_DURATIONS[this.index];
     this.draw(ROW_SLEEP, this.index);
+    // Subtle breathing squash-and-expand follow-through on loop frames
+    const breath =
+      this.index === 2 || this.index === 4
+        ? "scaleY(1.03) scaleX(0.99)"
+        : this.index === 3 || this.index === 5
+          ? "scaleY(0.97) scaleX(1.02)"
+          : "";
+    this.applyFacing(this.dir, breath);
     this.index++;
     this.schedule(ms, () => this.stepSleep());
-  }
-
-  private shouldSleep(): boolean {
-    return !this.isRunning && Date.now() - this.lastActivityAt >= PET_SLEEP_TIMEOUT_MS;
-  }
-
-  private chooseAutonomousAction(): void {
-    if (this.shouldSleep()) {
-      this.startSleep();
-      return;
-    }
-    const hasRoom = this.limit > this.meta().stridePixels * this.scale;
-    if (hasRoom && Math.random() < 0.68) {
-      this.applyFacing(Math.random() < 0.5 ? -1 : 1);
-      this.startWalk();
-    } else {
-      this.startIdle();
-    }
   }
 }

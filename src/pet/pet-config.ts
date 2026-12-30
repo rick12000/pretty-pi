@@ -7,10 +7,10 @@ export type PetVariant = (typeof PET_VARIANTS)[number];
 
 export const PET_CELL_SIZE = 48;
 export const PET_ATLAS_COLS = 12;
-export const PET_ATLAS_ROWS = 5;
-export const PET_DISPLAY_SCALE = 1;
+export const PET_ATLAS_ROWS = 4; // 0: idle, 1: walk, 2: sleep, 3: reading (back view)
 export const PET_FOOT_OFFSET = 4; // planted feet sit at y=44 inside 48×48 cell
 export const PET_SLEEP_TIMEOUT_MS = 25_000;
+export const PET_FADE_MS = 240;
 
 export interface FrameStep {
   frame: number;
@@ -22,104 +22,52 @@ export interface PetMeta {
   atlas: string;
   stridePixels: number;
   rootMotion: number;
-  idleSequences: readonly (readonly FrameStep[])[];
   walkDurationMs: number;
-  sleepDurations: readonly number[];
-  enter: {
-    frames: readonly number[];
-    durations: readonly number[];
-    vertical: readonly number[];
-    horizontal: readonly number[];
-    jumpDistance: number;
-  };
 }
 
-const SHARED_IDLE_SEQUENCES: readonly (readonly FrameStep[])[] = [
-  [
-    { frame: 0, ms: 1200 },
-    { frame: 1, ms: 500 },
-    { frame: 0, ms: 650 },
-    { frame: 3, ms: 120 },
-    { frame: 0, ms: 1200 },
-    { frame: 2, ms: 450 },
-    { frame: 4, ms: 380 },
-    { frame: 5, ms: 450 },
-    { frame: 0, ms: 1300 },
-  ],
-  [
-    { frame: 0, ms: 1500 },
-    { frame: 2, ms: 600 },
-    { frame: 1, ms: 450 },
-    { frame: 0, ms: 650 },
-    { frame: 3, ms: 110 },
-    { frame: 0, ms: 1150 },
-    { frame: 4, ms: 420 },
-    { frame: 5, ms: 500 },
-  ],
-  [
-    { frame: 0, ms: 1600 },
-    { frame: 3, ms: 130 },
-    { frame: 0, ms: 950 },
-    { frame: 4, ms: 500 },
-    { frame: 2, ms: 400 },
-    { frame: 5, ms: 450 },
-    { frame: 1, ms: 650 },
-    { frame: 0, ms: 1000 },
-  ],
+/** Single calm, deterministic idle sequence (breathing, curious glance, blink). */
+export const IDLE_SEQUENCE: readonly FrameStep[] = [
+  { frame: 0, ms: 1300 },
+  { frame: 1, ms: 520 },
+  { frame: 0, ms: 850 },
+  { frame: 3, ms: 130 },
+  { frame: 0, ms: 1200 },
+  { frame: 2, ms: 460 },
+  { frame: 5, ms: 500 },
 ];
 
-const SHARED_SLEEP_DURATIONS = [600, 570, 620, 650, 540, 750] as const;
-const SHARED_ENTER_FRAMES = [0, 0, 1, 2, 3, 4, 5, 5] as const;
-const SHARED_ENTER_DURATIONS = [45, 120, 115, 100, 100, 105, 95, 95] as const;
-const SHARED_ENTER_HORIZONTAL = [0, 0.05, 0.13, 0.3, 0.54, 0.76, 0.94, 1] as const;
+/** Back-view head-scan sequence while AI generates (left → right → line-return dip). */
+export const READING_SEQUENCE: readonly FrameStep[] = [
+  { frame: 0, ms: 340 },
+  { frame: 1, ms: 260 },
+  { frame: 2, ms: 280 },
+  { frame: 3, ms: 260 },
+  { frame: 4, ms: 360 },
+  { frame: 5, ms: 200 },
+];
+
+export const SLEEP_DURATIONS: readonly number[] = [560, 540, 660, 720, 620, 760];
 
 export const PET_METADATA: Record<PetVariant, PetMeta> = {
   ink: {
     label: "Ink",
     atlas: inkAtlas,
-    stridePixels: 13.2,
-    rootMotion: 1.1,
-    idleSequences: SHARED_IDLE_SEQUENCES,
-    walkDurationMs: 92,
-    sleepDurations: SHARED_SLEEP_DURATIONS,
-    enter: {
-      frames: SHARED_ENTER_FRAMES,
-      durations: SHARED_ENTER_DURATIONS,
-      vertical: [1.08, 0.64, 0.25, -0.265, -0.53, -0.36, -0.12, 0],
-      horizontal: SHARED_ENTER_HORIZONTAL,
-      jumpDistance: 0.73,
-    },
+    stridePixels: 26.4,
+    rootMotion: 2.2,
+    walkDurationMs: 82,
   },
   wire: {
     label: "Wire",
     atlas: wireAtlas,
-    stridePixels: 13.2,
-    rootMotion: 1.1,
-    idleSequences: SHARED_IDLE_SEQUENCES,
-    walkDurationMs: 95,
-    sleepDurations: SHARED_SLEEP_DURATIONS,
-    enter: {
-      frames: SHARED_ENTER_FRAMES,
-      durations: SHARED_ENTER_DURATIONS,
-      vertical: [1.08, 0.64, 0.25, -0.215, -0.43, -0.292, -0.12, 0],
-      horizontal: SHARED_ENTER_HORIZONTAL,
-      jumpDistance: 0.55,
-    },
+    stridePixels: 22.8,
+    rootMotion: 1.9,
+    walkDurationMs: 78,
   },
   bud: {
     label: "Bud",
     atlas: budAtlas,
     stridePixels: 10.8,
     rootMotion: 0.9,
-    idleSequences: SHARED_IDLE_SEQUENCES,
     walkDurationMs: 108,
-    sleepDurations: SHARED_SLEEP_DURATIONS,
-    enter: {
-      frames: SHARED_ENTER_FRAMES,
-      durations: SHARED_ENTER_DURATIONS,
-      vertical: [1.08, 0.64, 0.25, -0.195, -0.39, -0.265, -0.12, 0],
-      horizontal: SHARED_ENTER_HORIZONTAL,
-      jumpDistance: 0.48,
-    },
   },
 };

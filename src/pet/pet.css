@@ -15,6 +15,16 @@
   height: 92px;
   overflow: hidden;
   pointer-events: none;
+  opacity: 0;
+  transform: translate3d(0, 3px, 0);
+  transition:
+    opacity 240ms ease,
+    transform 240ms ease;
+}
+
+.pet-viewport.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0);
 }
 
 .pet-host {
@@ -99,6 +109,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .pet-viewport,
   .pet-host,
   .pet-lift {
     transition: none !important;
