@@ -34,6 +34,21 @@ interface CachedFileMeta {
 const fileMetaCache = new Map<string, CachedFileMeta>();
 const sessionIdToPath = new Map<string, string>();
 
+export const NO_WEB_ACCESS_CUSTOM_TYPE = "pretty-pi:no-web-access";
+
+export function readNoWebAccessFlag(manager: SessionManager): boolean {
+  for (const entry of manager.getEntries()) {
+    if (
+      entry.type === "custom" &&
+      entry.customType === NO_WEB_ACCESS_CUSTOM_TYPE &&
+      (entry.data as { disabled?: unknown } | undefined)?.disabled === true
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function getSessionsRootDir(agentDir = getAgentDir()): string {
   return path.join(agentDir, "sessions");
 }

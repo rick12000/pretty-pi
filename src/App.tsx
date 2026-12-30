@@ -77,6 +77,7 @@ export function App() {
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [draftEphemeral, setDraftEphemeral] = useState(false);
+  const [draftNoWebAccess, setDraftNoWebAccess] = useState(false);
   const [ephemeralSessionId, setEphemeralSessionId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
@@ -233,6 +234,7 @@ export function App() {
         disposeCurrentEphemeralIfAny();
       }
       setDraftEphemeral(false);
+      setDraftNoWebAccess(false);
       setDrafts((prev) => {
         if (!Object.prototype.hasOwnProperty.call(prev, "__ephemeral__")) return prev;
         const next = { ...prev };
@@ -275,6 +277,7 @@ export function App() {
         disposeCurrentEphemeralIfAny();
       }
       setDraftEphemeral(false);
+      setDraftNoWebAccess(false);
       setDrafts((prev) => {
         if (!Object.prototype.hasOwnProperty.call(prev, "__ephemeral__")) return prev;
         const next = { ...prev };
@@ -336,11 +339,13 @@ export function App() {
       if (!targetId) {
         const targetCwd = newSessionCwd || workspace.settings?.defaultCwd || "";
         const isEphemeral = draftEphemeral;
+        const isNoWebAccess = draftNoWebAccess;
         const created = await api.createSession({
           cwd: targetCwd,
           ...(pendingModel ? { model: pendingModel } : {}),
           ...(pendingThinking ? { thinkingLevel: pendingThinking } : {}),
           ...(isEphemeral ? { ephemeral: true } : {}),
+          ...(isNoWebAccess ? { noWebAccess: true } : {}),
         });
         targetId = created.session.id;
         createdFresh = true;
@@ -439,6 +444,7 @@ export function App() {
     [
       activeSessionId,
       draftEphemeral,
+      draftNoWebAccess,
       newSessionCwd,
       workspace.settings?.defaultCwd,
       workspace.upsertSession,
@@ -765,6 +771,8 @@ export function App() {
               sessionTokens={sessionTokens}
               runtime={sessionState.runtime}
               queuedPrompts={sessionState.queuedPrompts}
+              noWebAccess={activeSessionId ? sessionState.noWebAccess : draftNoWebAccess}
+              onToggleNoWebAccess={() => setDraftNoWebAccess((v) => !v)}
               defaultRunningBehavior={workspace.settings?.defaultRunningBehavior ?? "queue"}
               onChangeRunningBehavior={(nextBehavior) => {
                 void workspace.updateSettings({ defaultRunningBehavior: nextBehavior });

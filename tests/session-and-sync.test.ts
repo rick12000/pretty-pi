@@ -742,4 +742,101 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
       await app.close();
     }
   });
+
+  it("enforces per-session noWebAccess without leaking process env and stacks with ephemeral mode", async () => {
+    const { getSessionsRootDir, NO_WEB_ACCESS_CUSTOM_TYPE, readNoWebAccessFlag } = await import(
+      "../server/session-store.ts"
+    );
+    const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+
+    const listFilesRecursive = (dir: string): string[] => {
+      if (!fs.existsSync(dir)) return [];
+      const out: string[] = [];
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) out.push(...listFilesRecursive(full));
+        else out.push(full);
+      }
+      return out.sort();
+    };
+
+    const sessionsDir = getSessionsRootDir();
+    const filesBefore = listFilesRecursive(sessionsDir);
+    const prevEnv = process.env.PI_WEB_ACCESS;
+
+    const app = createPrettyPiServer();
+    await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const addr = app.server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // 1. Stacked ephemeral + noWebAccess session
+      const resNoWeb = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true, noWebAccess: true }),
+      });
+      assert.equal(resNoWeb.status, 201);
+      const bodyNoWeb = (await resNoWeb.json()) as {
+        session: { id: string; ephemeral?: boolean };
+        detail: { ephemeral?: boolean; noWebAccess?: boolean; runtimeSnapshot: { noWebAccess?: boolean } };
+      };
+      assert.equal(bodyNoWeb.detail.ephemeral, true);
+      assert.equal(bodyNoWeb.detail.noWebAccess, true);
+      assert.equal(bodyNoWeb.detail.runtimeSnapshot.noWebAccess, true);
+
+      const liveNoWeb = app.runtime.getLiveSession(bodyNoWeb.session.id);
+      assert.ok(liveNoWeb);
+      assert.equal(liveNoWeb.ephemeral, true);
+      assert.equal(liveNoWeb.noWebAccess, true);
+      const activeNoWeb = liveNoWeb.session.getActiveToolNames();
+      assert.equal(activeNoWeb.includes("web_search"), false);
+      assert.equal(activeNoWeb.includes("fetch_content"), false);
+      assert.equal(activeNoWeb.includes("subagent"), false);
+
+      // Attempting to re-enable web tools must fail silently (hidden exposure)
+      liveNoWeb.session.setActiveToolsByName(["read", "web_search", "subagent"]);
+      assert.equal(liveNoWeb.session.getActiveToolNames().includes("web_search"), false);
+      assert.equal(liveNoWeb.session.getActiveToolNames().includes("subagent"), false);
+
+      // Must NOT mutate process.env.PI_WEB_ACCESS
+      assert.equal(process.env.PI_WEB_ACCESS, prevEnv);
+
+      // 2. Subsequent normal session in the SAME server process keeps web tools enabled
+      const resNormal = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true, noWebAccess: false }),
+      });
+      assert.equal(resNormal.status, 201);
+      const bodyNormal = (await resNormal.json()) as {
+        session: { id: string };
+        detail: { noWebAccess?: boolean };
+      };
+      assert.equal(bodyNormal.detail.noWebAccess, undefined);
+      const liveNormal = app.runtime.getLiveSession(bodyNormal.session.id);
+      assert.ok(liveNormal);
+      assert.equal(liveNormal.noWebAccess, false);
+      assert.equal(liveNormal.session.getActiveToolNames().includes("web_search"), true);
+
+      // 3. Zero disk writes for both ephemeral sessions
+      assert.deepEqual(listFilesRecursive(sessionsDir), filesBefore);
+
+      // 4. Native custom entry survives persisted reopen from disk
+      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-noweb-"));
+      try {
+        const sm = SessionManager.create(tmpDir, tmpDir);
+        sm.appendCustomEntry(NO_WEB_ACCESS_CUSTOM_TYPE, { disabled: true });
+        sm.appendMessage({ role: "user", content: [{ type: "text", text: "test" }], timestamp: 1 });
+        sm.appendMessage({ role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 2 });
+        const reopened = SessionManager.open(sm.getSessionFile()!, tmpDir);
+        assert.equal(readNoWebAccessFlag(reopened), true);
+      } finally {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      }
+    } finally {
+      await app.close();
+    }
+  });
 });

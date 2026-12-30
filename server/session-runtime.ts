@@ -11,6 +11,7 @@ import {
   SettingsManager,
   type AgentSession,
   type AgentSessionEvent,
+  type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type {
   ActiveToolExecution,
@@ -42,7 +43,9 @@ import { getProjectTrustInfo, projectTrustReloadOptions } from "./security.js";
 import {
   buildSessionTranscript,
   invalidateSessionFileCache,
+  NO_WEB_ACCESS_CUSTOM_TYPE,
   normalizeRawMessageToDisplay,
+  readNoWebAccessFlag,
   resolveSessionFilePath,
 } from "./session-store.js";
 import { getAppSettings, recordRecentWorkspace, saveRoundDuration } from "./settings-store.js";
@@ -50,6 +53,36 @@ import { getAppSettings, recordRecentWorkspace, saveRoundDuration } from "./sett
 const MESSAGE_UPDATE_COALESCE_MS = 33;
 const TOOL_UPDATE_COALESCE_MS = 150;
 const REQUEST_ID_TTL_MS = 60_000;
+const NO_WEB_ACCESS_PACKAGE_PATTERNS = [/pi-web-access/, /pi-subagents/];
+
+/**
+ * Mirrors `~/.pi/agent/extensions/no-web-access.ts` per-session using Pi's
+ * documented `exposure: "hidden"` customTool override — without mutating
+ * `process.env.PI_WEB_ACCESS`, which would otherwise poison other concurrent
+ * sessions in this long-lived backend process.
+ */
+function buildNoWebAccessOverrides(
+  services: Awaited<ReturnType<typeof createAgentSessionServices>>,
+): ToolDefinition[] {
+  const overrides: ToolDefinition[] = [];
+  const extResult = services.resourceLoader.getExtensions();
+  for (const ext of extResult.extensions) {
+    if (!NO_WEB_ACCESS_PACKAGE_PATTERNS.some((p) => p.test(ext.path))) continue;
+    for (const [name, reg] of ext.tools) {
+      overrides.push({
+        name,
+        label: `${name} (disabled)`,
+        description: "Disabled for this session (no-web-access).",
+        parameters: reg.definition.parameters,
+        exposure: "hidden",
+        async execute() {
+          throw new Error(`Tool ${name} is disabled for this session (no-web-access).`);
+        },
+      });
+    }
+  }
+  return overrides;
+}
 
 export class RuntimeError extends Error {
   constructor(
@@ -231,6 +264,7 @@ function isCoalesceableDelta(delta: AssistantDeltaEvent): delta is CoalesceableD
 export class LiveSession {
   readonly ui: ExtensionUiHost;
   readonly ephemeral: boolean;
+  readonly noWebAccess: boolean;
   private ephemeralRoundDurations = new Map<string, number>();
   private ephemeralDisconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private listeners = new Set<SessionListener>();
@@ -303,6 +337,7 @@ export class LiveSession {
     });
 
     this.ephemeral = !this.session.sessionManager.isPersisted();
+    this.noWebAccess = readNoWebAccessFlag(this.session.sessionManager);
     this.unsubscribeSdk = this.session.subscribe((event) => this.handleSdkEvent(event));
     if (!this.ephemeral) {
       this.syncDiskWatermark();
@@ -390,6 +425,7 @@ export class LiveSession {
     return {
       sessionId: this.id,
       ...(this.ephemeral ? { ephemeral: true } : {}),
+      ...(this.noWebAccess ? { noWebAccess: true } : {}),
       messages: transcript.messages,
       leafId: transcript.leafId,
       runtime: this.getRuntimeStatus(),
@@ -1787,6 +1823,7 @@ export class SessionRuntimeManager {
     model?: { provider: string; id: string };
     thinkingLevel?: ThinkingLevel;
     ephemeral?: boolean;
+    noWebAccess?: boolean;
   }): Promise<LiveSession> {
     const cwd = path.resolve(options.cwd);
     if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
@@ -1799,6 +1836,7 @@ export class SessionRuntimeManager {
       );
     }
     const ephemeral = options.ephemeral === true;
+    const noWebAccess = options.noWebAccess === true;
     if (!ephemeral) {
       recordRecentWorkspace(cwd);
     }
@@ -1807,6 +1845,7 @@ export class SessionRuntimeManager {
       initialModel: options.model,
       thinkingLevel: options.thinkingLevel,
       ephemeral,
+      noWebAccess,
     });
     if (!ephemeral) {
       this.notifySessionsChanged("created", live.id);
@@ -1840,6 +1879,7 @@ export class SessionRuntimeManager {
     initialModel?: { provider: string; id: string };
     thinkingLevel?: ThinkingLevel;
     ephemeral?: boolean;
+    noWebAccess?: boolean;
   }): Promise<LiveSession> {
     initTheme();
     await ensurePiHttpDispatcher();
@@ -1856,6 +1896,12 @@ export class SessionRuntimeManager {
       const cwd = options.cwd ?? process.cwd();
       sessionManager = SessionManager.create(cwd);
     }
+
+    if (!options.sessionFile && options.noWebAccess) {
+      sessionManager.appendCustomEntry(NO_WEB_ACCESS_CUSTOM_TYPE, { disabled: true });
+    }
+
+    const effectiveNoWebAccess = readNoWebAccessFlag(sessionManager);
 
     const sessionCwd = sessionManager.getCwd();
     const trustInfo = getProjectTrustInfo(sessionCwd, agentDir);
@@ -1914,11 +1960,13 @@ export class SessionRuntimeManager {
     const defModel = getDefaultLocalModel(agentDir);
     const thinkingLevel = options.thinkingLevel ?? savedThinking ?? defModel?.thinkingLevel ?? "low";
 
+    const customTools = effectiveNoWebAccess ? buildNoWebAccessOverrides(services) : undefined;
     const { session } = await createAgentSessionFromServices({
       services,
       sessionManager,
       ...(chosenModel ? { model: chosenModel } : {}),
       thinkingLevel,
+      ...(customTools && customTools.length > 0 ? { customTools } : {}),
     });
 
     const live = new LiveSession(session, {
@@ -1946,8 +1994,12 @@ export class SessionRuntimeManager {
       onNewSessionFromExtension: async (parentFile, cwd, setup) => {
         try {
           if (live.ephemeral) {
-            // Preserve anonymity if an extension requests a fresh session from inside an ephemeral chat
-            return await this.bootSession({ cwd, ephemeral: true });
+            // Preserve anonymity and no-web-access if an extension requests a fresh session
+            return await this.bootSession({
+              cwd,
+              ephemeral: true,
+              noWebAccess: effectiveNoWebAccess,
+            });
           }
           const dir = parentFile ? path.dirname(parentFile) : undefined;
           const fresh = SessionManager.create(cwd, dir);
@@ -1957,6 +2009,9 @@ export class SessionRuntimeManager {
             fs.mkdirSync(path.dirname(freshFile), { recursive: true });
             const hdr = parentFile ? { ...freshHeader, parentSession: parentFile } : freshHeader;
             fs.writeFileSync(freshFile, `${JSON.stringify(hdr)}\n`, "utf8");
+          }
+          if (effectiveNoWebAccess) {
+            fresh.appendCustomEntry(NO_WEB_ACCESS_CUSTOM_TYPE, { disabled: true });
           }
           if (setup) await setup(fresh);
           if (!freshFile) return null;

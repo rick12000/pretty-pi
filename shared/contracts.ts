@@ -244,6 +244,7 @@ export interface ProjectTrustInfo {
 export interface SessionStreamSnapshot {
   sessionId: string;
   ephemeral?: boolean;
+  noWebAccess?: boolean;
   messages?: DisplayMessage[];
   leafId?: string | null;
   runtime: SessionRuntimeStatus;
@@ -262,6 +263,7 @@ export interface SessionStreamSnapshot {
 export interface SessionDetailResponse {
   session: SessionSummary;
   ephemeral?: boolean;
+  noWebAccess?: boolean;
   messages: DisplayMessage[];
   leafId: string | null;
   model: { provider: string; id: string } | null;
@@ -350,6 +352,7 @@ export interface CreateSessionPayload {
   model?: { provider: string; id: string };
   thinkingLevel?: ThinkingLevel;
   ephemeral?: boolean;
+  noWebAccess?: boolean;
 }
 
 export interface SessionSearchResult {
