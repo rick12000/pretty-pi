@@ -1,0 +1,29 @@
+/* Clean Mermaid framing & sidebar logo sizing for Pretty Pi docs */
+.wy-side-nav-search > a img.logo {
+  width: 170px;
+  max-width: 100%;
+  padding: 6px 2px;
+}
+
+.wy-nav-content {
+  max-width: 880px;
+}
+
+.mermaid {
+  margin: 1.4rem 0;
+  padding: 1rem;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  background: #ffffff;
+  overflow-x: auto;
+  text-align: center;
+}
+
+.mermaid svg {
+  max-width: 100%;
+  height: auto;
+}
+
+table.docutils {
+  width: 100%;
+}
