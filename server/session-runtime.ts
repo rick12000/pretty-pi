@@ -1817,7 +1817,7 @@ export class SessionRuntimeManager {
     }
     const ephemeral = options.ephemeral === true;
     const noWebAccess = options.noWebAccess !== false;
-    const noCommandGate = options.noCommandGate === true;
+    const noCommandGate = options.noCommandGate !== false;
     if (!ephemeral) {
       recordRecentWorkspace(cwd);
     }

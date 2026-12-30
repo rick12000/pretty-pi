@@ -81,7 +81,7 @@ export function App() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null);
   const [draftEphemeral, setDraftEphemeral] = useState(false);
   const [draftNoWebAccess, setDraftNoWebAccess] = useState(true);
-  const [draftNoCommandGate, setDraftNoCommandGate] = useState(false);
+  const [draftNoCommandGate, setDraftNoCommandGate] = useState(true);
   const [ephemeralSessionId, setEphemeralSessionId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [newSessionCwd, setNewSessionCwd] = useState<string | null>(null);
@@ -241,7 +241,7 @@ export function App() {
       }
       setDraftEphemeral(false);
       setDraftNoWebAccess(true);
-      setDraftNoCommandGate(false);
+      setDraftNoCommandGate(true);
       setDrafts((prev) => {
         if (!Object.prototype.hasOwnProperty.call(prev, "__ephemeral__")) return prev;
         const next = { ...prev };
@@ -265,7 +265,7 @@ export function App() {
       return next;
     });
     setDraftNoWebAccess(true);
-    setDraftNoCommandGate(false);
+    setDraftNoCommandGate(true);
     if (inEphemeralMode) {
       if (activeEphemeralIdRef.current) {
         disposeCurrentEphemeralIfAny();
@@ -287,7 +287,7 @@ export function App() {
       }
       setDraftEphemeral(false);
       setDraftNoWebAccess(true);
-      setDraftNoCommandGate(false);
+      setDraftNoCommandGate(true);
       setDrafts((prev) => {
         if (!Object.prototype.hasOwnProperty.call(prev, "__ephemeral__")) return prev;
         const next = { ...prev };
@@ -362,7 +362,9 @@ export function App() {
           ...(workspace.capabilities?.webAccessControl.available
             ? { noWebAccess: isNoWebAccess }
             : {}),
-          ...(isNoCommandGate ? { noCommandGate: true } : {}),
+          ...(workspace.capabilities?.commandGate.available
+            ? { noCommandGate: isNoCommandGate }
+            : {}),
         });
         targetId = created.session.id;
         createdFresh = true;

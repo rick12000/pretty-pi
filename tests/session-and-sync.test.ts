@@ -854,27 +854,11 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
     const base = `http://127.0.0.1:${port}`;
 
     try {
-      // 1. Default session keeps command-gate active
-      const resGated = await fetch(`${base}/api/sessions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
-      });
-      assert.equal(resGated.status, 201);
-      const bodyGated = (await resGated.json()) as {
-        session: { id: string };
-        detail: { noCommandGate?: boolean };
-      };
-      assert.equal(bodyGated.detail.noCommandGate, undefined);
-      const liveGated = app.runtime.getLiveSession(bodyGated.session.id)!;
-      assert.equal(liveGated.noCommandGate, false);
-      assert.equal(liveGated.session.extensionRunner.getFlags().has("no-command-gate"), true);
-
-      // 2. Session with noCommandGate: true excludes command-gate cleanly without mutating process.env
+      // 1. Default omitted noCommandGate disables command-gate without mutating process.env
       const resOff = await fetch(`${base}/api/sessions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true, noCommandGate: true }),
+        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
       });
       assert.equal(resOff.status, 201);
       const bodyOff = (await resOff.json()) as {
@@ -888,7 +872,23 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
       assert.equal(liveOff.session.extensionRunner.getFlags().has("no-command-gate"), false);
       assert.equal(process.env.PI_COMMAND_GATE, prevEnv);
 
-      // 3. Subsequent default session still has command-gate loaded
+      // 2. Explicit noCommandGate: false keeps command-gate active for that session
+      const resGated = await fetch(`${base}/api/sessions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true, noCommandGate: false }),
+      });
+      assert.equal(resGated.status, 201);
+      const bodyGated = (await resGated.json()) as {
+        session: { id: string };
+        detail: { noCommandGate?: boolean };
+      };
+      assert.equal(bodyGated.detail.noCommandGate, undefined);
+      const liveGated = app.runtime.getLiveSession(bodyGated.session.id)!;
+      assert.equal(liveGated.noCommandGate, false);
+      assert.equal(liveGated.session.extensionRunner.getFlags().has("no-command-gate"), true);
+
+      // 3. Subsequent default session still defaults to disabled (noCommandGate: true)
       const resNext = await fetch(`${base}/api/sessions`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -897,8 +897,8 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
       assert.equal(resNext.status, 201);
       const bodyNext = (await resNext.json()) as { session: { id: string } };
       const liveNext = app.runtime.getLiveSession(bodyNext.session.id)!;
-      assert.equal(liveNext.noCommandGate, false);
-      assert.equal(liveNext.session.extensionRunner.getFlags().has("no-command-gate"), true);
+      assert.equal(liveNext.noCommandGate, true);
+      assert.equal(liveNext.session.extensionRunner.getFlags().has("no-command-gate"), false);
 
       // 4. Persisted custom entry survives reopen from disk
       const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-cg-"));
