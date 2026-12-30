@@ -1,4 +1,5 @@
 import {
+  CUTE_SEQUENCE,
   IDLE_SEQUENCE,
   PET_ATLAS_COLS,
   PET_ATLAS_ROWS,
@@ -13,12 +14,13 @@ import {
   type PetVariant,
 } from "./pet-config";
 
-type PetState = "idle" | "walk" | "sleep" | "surprised" | "reading";
+type PetState = "idle" | "walk" | "sleep" | "surprised" | "reading" | "cute";
 
 const ROW_IDLE = 0;
 const ROW_WALK = 1;
 const ROW_SLEEP = 2;
 const ROW_READING = 3;
+const ROW_CUTE = 4;
 
 const WALK_FRAMES = 12;
 const WALK_CYCLES_PER_PATROL = 3;
@@ -61,6 +63,7 @@ export class PetEngine {
   private state: PetState = "idle";
   private index = 0;
   private walkCyclesLeft = WALK_CYCLES_PER_PATROL;
+  private nextAfterIdle: "walk" | "cute" = "walk";
   private isRunning = false;
   private lastActivityAt = Date.now();
   private timer: ReturnType<typeof setTimeout> | null = null;
@@ -375,10 +378,17 @@ export class PetEngine {
       return;
     }
     if (this.index >= IDLE_SEQUENCE.length) {
+      if (this.nextAfterIdle === "cute") {
+        this.nextAfterIdle = "walk";
+        this.startCute();
+        return;
+      }
       if (this.limit > this.meta().stridePixels) {
+        this.nextAfterIdle = "cute";
         this.startWalk();
         return;
       }
+      this.nextAfterIdle = "cute";
       this.index = 0;
     }
     const step = IDLE_SEQUENCE[this.index++];
@@ -424,6 +434,31 @@ export class PetEngine {
     this.applyHorizontal(true, ms);
     this.index++;
     this.schedule(ms, () => this.stepWalk());
+  }
+
+  private startCute(): void {
+    this.clearTimer();
+    this.clearEmote();
+    this.state = "cute";
+    this.index = 0;
+    this.applyHorizontal(false, 0);
+    this.applyLift(0, false, 0);
+    this.applyFacing(this.dir);
+    this.stepCute();
+  }
+
+  private stepCute(): void {
+    if (this.shouldSleep()) {
+      this.startSleep();
+      return;
+    }
+    if (this.index >= CUTE_SEQUENCE.length) {
+      this.startIdle();
+      return;
+    }
+    const step = CUTE_SEQUENCE[this.index++];
+    this.draw(ROW_CUTE, step.frame);
+    this.schedule(step.ms, () => this.stepCute());
   }
 
   private startSleep(): void {

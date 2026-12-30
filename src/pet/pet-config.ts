@@ -7,7 +7,7 @@ export type PetVariant = (typeof PET_VARIANTS)[number];
 
 export const PET_CELL_SIZE = 48;
 export const PET_ATLAS_COLS = 12;
-export const PET_ATLAS_ROWS = 4; // 0: idle, 1: walk, 2: sleep, 3: reading (back view)
+export const PET_ATLAS_ROWS = 5; // 0: idle, 1: walk, 2: sleep, 3: reading, 4: cute
 export const PET_FOOT_OFFSET = 4; // planted feet sit at y=44 inside 48×48 cell
 export const PET_SLEEP_TIMEOUT_MS = 25_000;
 export const PET_FADE_MS = 240;
@@ -37,14 +37,24 @@ export const IDLE_SEQUENCE: readonly FrameStep[] = [
   { frame: 5, ms: 500 },
 ];
 
-/** Back-view head-scan sequence while AI generates (left → right → line-return dip). */
+/** 3/4 upturned reading sequence while AI generates (left → right → blink return). */
 export const READING_SEQUENCE: readonly FrameStep[] = [
-  { frame: 0, ms: 340 },
-  { frame: 1, ms: 260 },
-  { frame: 2, ms: 280 },
-  { frame: 3, ms: 260 },
-  { frame: 4, ms: 360 },
-  { frame: 5, ms: 200 },
+  { frame: 0, ms: 320 },
+  { frame: 1, ms: 230 },
+  { frame: 2, ms: 250 },
+  { frame: 3, ms: 230 },
+  { frame: 4, ms: 340 },
+  { frame: 5, ms: 220 },
+];
+
+/** Signature cute animation (Ink: pawing, Wire: ear grooming, Bud: flower bloom). */
+export const CUTE_SEQUENCE: readonly FrameStep[] = [
+  { frame: 0, ms: 165 },
+  { frame: 1, ms: 145 },
+  { frame: 2, ms: 155 },
+  { frame: 3, ms: 165 },
+  { frame: 4, ms: 210 },
+  { frame: 5, ms: 185 },
 ];
 
 export const SLEEP_DURATIONS: readonly number[] = [560, 540, 660, 720, 620, 760];
