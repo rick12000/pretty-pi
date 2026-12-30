@@ -239,7 +239,12 @@ export const ToolCallCard = memo(function ToolCallCard({
               {resultImages.length > 0 && (
                 <div className="px-3 pt-2 flex flex-wrap gap-2">
                   {resultImages.map((img, i) => {
-                    const src = img.url ?? (img.data ? `data:${img.mimeType};base64,${img.data}` : "");
+                    const src =
+                      img.url && /^\/|^blob:|^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(img.url)
+                        ? img.url
+                        : img.data && /^image\/(png|jpeg|jpg|webp|gif)$/i.test(img.mimeType)
+                          ? `data:${img.mimeType};base64,${img.data}`
+                          : "";
                     if (!src) return null;
                     return (
                       <img

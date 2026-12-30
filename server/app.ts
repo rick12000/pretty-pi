@@ -18,7 +18,9 @@ import {
 import {
   applySecurityHeaders,
   getProjectTrustInfo,
+  isExistingPathWithinRoots,
   isLocalRequestAllowed,
+  isSafeRasterImageMimeType,
   setProjectTrustDecision,
 } from "./security.js";
 import { RuntimeError, SessionRuntimeManager } from "./session-runtime.js";
@@ -424,6 +426,17 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
     params = matchPath(pathname, "/api/sessions/:id/messages");
     if (params && method === "POST") {
       const body = await readJsonBody<SendMessagePayload>(req);
+      if (Array.isArray(body.images)) {
+        for (const img of body.images) {
+          if (!img || !isSafeRasterImageMimeType(img.mimeType) || typeof img.data !== "string") {
+            throw new RuntimeError(
+              "Only PNG, JPEG, WebP, and GIF image attachments are allowed.",
+              400,
+              "invalid_image_type",
+            );
+          }
+        }
+      }
       const live = await runtime.ensureSession(params.id);
       const result = await live.submitMessage({
         message: body.message ?? "",
@@ -622,11 +635,8 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
 
     const safeRel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
     const candidate = path.resolve(staticDir, safeRel);
-    const rootPrefix = staticDir.endsWith(path.sep) ? staticDir : staticDir + path.sep;
-    const isInside = candidate === staticDir || candidate.startsWith(rootPrefix);
-
     const filePath =
-      isInside && fs.existsSync(candidate) && fs.statSync(candidate).isFile()
+      isExistingPathWithinRoots(candidate, [staticDir]) && fs.statSync(candidate).isFile()
         ? candidate
         : path.join(staticDir, "index.html");
 

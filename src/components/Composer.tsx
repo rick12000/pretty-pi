@@ -331,9 +331,10 @@ export function Composer({
   };
 
   const addImageFiles = useCallback(async (files: FileList | File[]) => {
+    const allowedMimes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
     const next: ImageAttachmentInput[] = [];
     for (const file of Array.from(files)) {
-      if (!file.type.startsWith("image/")) continue;
+      if (!allowedMimes.has(file.type.toLowerCase())) continue;
       if (file.size > 10 * 1024 * 1024) continue;
       const data = await new Promise<string>((resolve, reject) => {
         const reader = new FileReader();
@@ -650,7 +651,7 @@ export function Composer({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/*"
+              accept="image/png,image/jpeg,image/webp,image/gif"
               multiple
               className="hidden"
               onChange={(e) => {

@@ -10,10 +10,11 @@ import {
   isExistingPathWithinRoots,
   isLocalRequestAllowed,
   isLoopbackUrl,
+  isSafeRasterImageMimeType,
 } from "../server/security.ts";
 
-function fakeReq(headers: Record<string, string>): IncomingMessage {
-  return { headers } as unknown as IncomingMessage;
+function fakeReq(headers: Record<string, string>, method = "GET"): IncomingMessage {
+  return { headers, method } as unknown as IncomingMessage;
 }
 
 describe("Offline & Localhost Security Boundaries", () => {
@@ -70,6 +71,36 @@ describe("Offline & Localhost Security Boundaries", () => {
       ),
       false,
     );
+    // Reject simple-form CSRF Content-Types on mutating API calls
+    assert.equal(
+      isLocalRequestAllowed(
+        fakeReq({
+          host: "127.0.0.1:31415",
+          "content-type": "application/x-www-form-urlencoded",
+        }, "POST"),
+        true,
+      ),
+      false,
+    );
+    assert.equal(
+      isLocalRequestAllowed(
+        fakeReq({
+          host: "127.0.0.1:31415",
+          "content-type": "application/json",
+        }, "POST"),
+        true,
+      ),
+      true,
+    );
+  });
+
+  it("allows only safe raster image MIME types and rejects SVG", () => {
+    assert.equal(isSafeRasterImageMimeType("image/png"), true);
+    assert.equal(isSafeRasterImageMimeType("image/jpeg"), true);
+    assert.equal(isSafeRasterImageMimeType("image/webp"), true);
+    assert.equal(isSafeRasterImageMimeType("image/gif"), true);
+    assert.equal(isSafeRasterImageMimeType("image/svg+xml"), false);
+    assert.equal(isSafeRasterImageMimeType("text/html"), false);
   });
 
   it("blocks parent directory traversal and NTFS alternate data streams", () => {

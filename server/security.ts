@@ -51,6 +51,24 @@ function canonicalOrigin(rawOrigin: string): string | null {
   }
 }
 
+const SIMPLE_FORM_CONTENT_TYPES = [
+  "application/x-www-form-urlencoded",
+  "multipart/form-data",
+  "text/plain",
+];
+
+const SAFE_RASTER_IMAGE_MIMES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+]);
+
+export function isSafeRasterImageMimeType(mimeType: unknown): boolean {
+  return typeof mimeType === "string" && SAFE_RASTER_IMAGE_MIMES.has(mimeType.toLowerCase());
+}
+
 /**
  * Validates that every request targets localhost (blocks DNS rebinding) and that
  * browser API requests come strictly from the same localhost origin.
@@ -66,6 +84,18 @@ export function isLocalRequestAllowed(req: IncomingMessage, isApi: boolean): boo
   const fetchSite = req.headers["sec-fetch-site"];
   if (typeof fetchSite === "string" && fetchSite !== "same-origin" && fetchSite !== "none") {
     return false;
+  }
+
+  // Block classic HTML simple-form CSRF Content-Types on mutating API calls
+  const method = (req.method ?? "GET").toUpperCase();
+  if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
+    const rawCt = req.headers["content-type"];
+    if (typeof rawCt === "string") {
+      const mediaType = rawCt.split(";", 1)[0].trim().toLowerCase();
+      if (SIMPLE_FORM_CONTENT_TYPES.includes(mediaType)) {
+        return false;
+      }
+    }
   }
 
   const origin = req.headers.origin;

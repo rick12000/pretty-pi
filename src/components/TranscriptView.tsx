@@ -103,6 +103,18 @@ const ThinkingBlock = memo(function ThinkingBlock({
   );
 });
 
+const SAFE_IMAGE_MIME = /^image\/(png|jpeg|jpg|webp|gif)$/i;
+
+function safeDataImageUrl(img: { url?: string; data?: string; mimeType: string }): string {
+  if (img.url && /^\/|^blob:|^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(img.url)) {
+    return img.url;
+  }
+  if (img.data && SAFE_IMAGE_MIME.test(img.mimeType)) {
+    return `data:${img.mimeType};base64,${img.data}`;
+  }
+  return "";
+}
+
 function extractPlainText(msg: DisplayMessage): string {
   return msg.content
     .filter((b): b is { type: "text"; text: string } => b.type === "text")
@@ -172,8 +184,7 @@ const UserMessageRow = memo(function UserMessageRow({
         {images.length > 0 && (
           <div className="mt-2.5 flex flex-wrap gap-2">
             {images.map((img, i) => {
-              const src =
-                img.url ?? (img.data ? `data:${img.mimeType};base64,${img.data}` : "");
+              const src = safeDataImageUrl(img);
               if (!src) return null;
               return (
                 <img
@@ -317,8 +328,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
             );
           }
           if (block.type === "image") {
-            const src =
-              block.url ?? (block.data ? `data:${block.mimeType};base64,${block.data}` : "");
+            const src = safeDataImageUrl(block);
             if (!src) return null;
             return (
               <img
