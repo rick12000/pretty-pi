@@ -511,8 +511,10 @@ export function App() {
           setDrafts((prev) => ({ ...prev, [res.sessionId]: res.restoredPromptText! }));
           saveDraft(res.sessionId, res.restoredPromptText);
         }
+        seedSessionDetail(res.sessionId, res.detail);
+        workspace.upsertSession(res.detail.session);
         setActiveSessionId(res.sessionId);
-        await workspace.refreshSessions();
+        void workspace.refreshSessions();
       } catch (err) {
         setUiError(err instanceof Error ? err.message : String(err));
       }
@@ -633,6 +635,25 @@ export function App() {
     return null;
   }, [sessionState.contextUsage, sessionState.messages, activeSessionId, workspace.models, effectiveModel]);
 
+  const handleCustomResize = useCallback(
+    (id: string, columns: number, rows: number) => {
+      if (!activeSessionId) return;
+      void api.resizeExtensionUi(activeSessionId, { id, columns, rows }).catch(() => {});
+    },
+    [activeSessionId],
+  );
+
+  const handleToggleTrust = useCallback(async () => {
+    if (!sessionState.projectTrust) return;
+    setUiError(null);
+    try {
+      await api.setProjectTrust(sessionState.projectTrust.cwd, true);
+      await sessionState.reloadTranscript();
+    } catch (err) {
+      setUiError(err instanceof Error ? err.message : String(err));
+    }
+  }, [sessionState]);
+
   const petFooterAction = useMemo(
     () => <PetToggleButton enabled={petEnabled} onToggle={togglePet} />,
     [petEnabled, togglePet],
@@ -708,10 +729,7 @@ export function App() {
               </div>
               <button
                 type="button"
-                onClick={async () => {
-                  await api.setProjectTrust(sessionState.projectTrust!.cwd, true);
-                  await sessionState.reloadTranscript();
-                }}
+                onClick={() => void handleToggleTrust()}
                 className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--steer)] text-white font-medium hover:opacity-90 shrink-0"
               >
                 <ShieldCheck className="w-3.5 h-3.5" />
@@ -726,7 +744,10 @@ export function App() {
             <span className="truncate">{uiError || sessionState.error}</span>
             <button
               type="button"
-              onClick={() => setUiError(null)}
+              onClick={() => {
+                setUiError(null);
+                sessionState.clearError();
+              }}
               className="text-xs underline shrink-0"
             >
               Dismiss
@@ -762,14 +783,20 @@ export function App() {
               <ExtensionBlockingPanel
                 request={sessionState.pendingUiRequest}
                 onRespond={async (response) => {
-                  await api.answerExtensionUi(activeSessionId, response);
+                  try {
+                    await api.answerExtensionUi(activeSessionId, response);
+                  } catch (err) {
+                    setUiError(err instanceof Error ? err.message : String(err));
+                  }
                 }}
                 onCustomInput={async (id, inputs) => {
-                  await api.sendCustomUiInput(activeSessionId, id, inputs);
+                  try {
+                    await api.sendCustomUiInput(activeSessionId, id, inputs);
+                  } catch (err) {
+                    setUiError(err instanceof Error ? err.message : String(err));
+                  }
                 }}
-                onCustomResize={(id, columns, rows) => {
-                  void api.resizeExtensionUi(activeSessionId, { id, columns, rows });
-                }}
+                onCustomResize={handleCustomResize}
               />
             )}
 
@@ -824,10 +851,20 @@ export function App() {
               externalTextareaRef={composerTextareaRef}
               onSend={handleSend}
               onStop={async () => {
-                if (activeSessionId) await api.stopSession(activeSessionId);
+                if (!activeSessionId) return;
+                try {
+                  await api.stopSession(activeSessionId);
+                } catch (err) {
+                  setUiError(err instanceof Error ? err.message : String(err));
+                }
               }}
               onRemoveQueued={async (queueId) => {
-                if (activeSessionId) await api.removeQueuedPrompt(activeSessionId, queueId);
+                if (!activeSessionId) return;
+                try {
+                  await api.removeQueuedPrompt(activeSessionId, queueId);
+                } catch (err) {
+                  setUiError(err instanceof Error ? err.message : String(err));
+                }
               }}
               onSelectModel={async (provider, id) => {
                 setUiError(null);
@@ -870,7 +907,12 @@ export function App() {
                 }
               }}
               onCompact={async () => {
-                if (activeSessionId) await api.compactSession(activeSessionId);
+                if (!activeSessionId) return;
+                try {
+                  await api.compactSession(activeSessionId);
+                } catch (err) {
+                  setUiError(err instanceof Error ? err.message : String(err));
+                }
               }}
             />
 
@@ -887,6 +929,9 @@ export function App() {
         open={settingsOpen}
         settings={workspace.settings}
         onUpdateSettings={workspace.updateSettings}
+        onTrustChanged={() => {
+          void sessionState.reloadTranscript();
+        }}
         onClose={() => setSettingsOpen(false)}
       />
 

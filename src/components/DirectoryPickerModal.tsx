@@ -23,25 +23,33 @@ export function DirectoryPickerModal({
   const [parentPath, setParentPath] = useState<string | null>(null);
   const [entries, setEntries] = useState<DirectoryEntryItem[]>([]);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const loadDir = async (target?: string) => {
     setLoading(true);
+    setError(null);
     try {
       const res = await api.listDirectories(target);
       setCurrentPath(res.currentPath);
       setManualInput(res.currentPath);
       setParentPath(res.parentPath);
       setEntries(res.entries);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
     }
   };
 
   useEffect(() => {
-    if (open) {
-      void loadDir(initialPath || undefined);
-    }
-  }, [open, initialPath]);
+    if (!open) return;
+    void loadDir(initialPath || undefined);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, initialPath, onClose]);
 
   if (!open) return null;
 
@@ -143,6 +151,12 @@ export function DirectoryPickerModal({
           )}
         </div>
 
+        {error && (
+          <div className="px-4 py-2 text-xs text-[var(--danger)] bg-[var(--danger-soft)] border-b border-[var(--danger)]/30">
+            {error}
+          </div>
+        )}
+
         <div className="px-4 py-3 border-t border-[var(--border-subtle)] flex items-center justify-between gap-3 bg-[var(--bg-sidebar)]">
           <div className="text-xs font-mono text-[var(--text-secondary)] truncate">
             {manualInput.trim() || currentPath}
@@ -150,14 +164,21 @@ export function DirectoryPickerModal({
           <button
             type="button"
             onClick={async () => {
+              setError(null);
               const candidate = manualInput.trim();
               if (candidate && candidate !== currentPath) {
                 try {
                   const res = await api.listDirectories(candidate);
+                  const norm = (p: string) => p.replace(/[\\/]+$/, "").toLowerCase();
+                  if (norm(res.currentPath) !== norm(candidate)) {
+                    setError(`Directory not found: ${candidate}`);
+                    return;
+                  }
                   onSelect(res.currentPath);
                   return;
-                } catch {
-                  // fall back to currentPath
+                } catch (err) {
+                  setError(err instanceof Error ? err.message : String(err));
+                  return;
                 }
               }
               if (currentPath) onSelect(currentPath);

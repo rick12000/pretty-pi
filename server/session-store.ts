@@ -17,7 +17,7 @@ import type {
   TodoItem,
   TodoSnapshot,
 } from "../shared/contracts.js";
-import { THINKING_LEVELS } from "../shared/contracts.js";
+import { extractTextFromRawContent, THINKING_LEVELS } from "../shared/contracts.js";
 import { getArchivedSessionIds, getRoundDurations, removeArchivedSessionId } from "./settings-store.js";
 
 const IDLE_RUNTIME: SessionRuntimeStatus = {
@@ -35,6 +35,9 @@ interface CachedFileMeta {
 
 const fileMetaCache = new Map<string, CachedFileMeta>();
 const sessionIdToPath = new Map<string, string>();
+const missingSessionIds = new Map<string, number>();
+const MISSING_SESSION_TTL_MS = 3_000;
+const MAX_SEARCH_FILE_BYTES = 16 * 1024 * 1024;
 
 export const NO_WEB_ACCESS_CUSTOM_TYPE = "pretty-pi:no-web-access";
 export const NO_COMMAND_GATE_CUSTOM_TYPE = "pretty-pi:no-command-gate";
@@ -164,19 +167,6 @@ function projectNameFromCwd(cwd: string): string {
   const cleaned = cwd.replace(/[\\/]+$/, "");
   const base = path.basename(cleaned);
   return base || cleaned;
-}
-
-function extractTextFromRawContent(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const parts: string[] = [];
-  for (const block of content) {
-    if (block && typeof block === "object" && (block as { type?: unknown }).type === "text") {
-      const text = (block as { text?: unknown }).text;
-      if (typeof text === "string") parts.push(text);
-    }
-  }
-  return parts.join("\n");
 }
 
 export function normalizeRawMessageToDisplay(
@@ -398,15 +388,25 @@ export function resolveSessionFilePath(sessionId: string, agentDir = getAgentDir
   const cached = sessionIdToPath.get(sessionId);
   if (cached && fs.existsSync(cached)) return cached;
 
+  const missingAt = missingSessionIds.get(sessionId);
+  if (missingAt && Date.now() - missingAt < MISSING_SESSION_TTL_MS) {
+    return null;
+  }
+
   const files = collectJsonlFiles(getSessionsRootDir(agentDir));
   for (const file of files) {
     const meta = scanSessionFile(file);
-    if (meta && meta.id === sessionId) return file;
+    if (meta && meta.id === sessionId) {
+      missingSessionIds.delete(sessionId);
+      return file;
+    }
   }
+  missingSessionIds.set(sessionId, Date.now());
   return null;
 }
 
 export function invalidateSessionFileCache(filePath?: string): void {
+  missingSessionIds.clear();
   if (filePath) {
     fileMetaCache.delete(filePath);
   } else {
@@ -500,6 +500,8 @@ export function searchSessions(query: string, agentDir = getAgentDir()): Session
     }
 
     try {
+      const stat = fs.statSync(file);
+      if (stat.size > MAX_SEARCH_FILE_BYTES) continue;
       const content = fs.readFileSync(file, "utf8");
       const lower = content.toLowerCase();
       const idx = lower.indexOf(trimmed);
@@ -571,10 +573,13 @@ export function buildSessionTranscript(
     childrenByParent.set(key, list);
   }
 
-  // Find latest descendant leaf for any given entry id
+  // Find latest descendant leaf for any given entry id (guarded against malformed cycles)
   const newestLeafFor = (startId: string): string => {
+    const visited = new Set<string>();
     let curr = startId;
     for (;;) {
+      if (visited.has(curr)) return curr;
+      visited.add(curr);
       const children = childrenByParent.get(curr);
       if (!children || children.length === 0) return curr;
       curr = children[children.length - 1].id;

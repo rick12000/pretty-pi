@@ -29,7 +29,12 @@ export function searchWorkspaceFiles(
   limit = 25,
 ): FileSuggestionItem[] {
   if (!workspaceRoot || !fs.existsSync(workspaceRoot)) return [];
-  const rootReal = fs.realpathSync(workspaceRoot);
+  let rootReal: string;
+  try {
+    rootReal = fs.realpathSync(workspaceRoot);
+  } catch {
+    return [];
+  }
   const needle = query.trim().toLowerCase().replace(/\\/g, "/");
   const matches: Array<{ item: FileSuggestionItem; score: number }> = [];
   const stack: Array<{ dir: string; depth: number }> = [{ dir: rootReal, depth: 0 }];
@@ -83,7 +88,7 @@ export function searchWorkspaceFiles(
         });
       }
 
-      if (entry.isDirectory() && current.depth < 5) {
+      if (entry.isDirectory() && current.depth < 5 && isExistingPathWithinRoots(fullPath, [rootReal])) {
         stack.push({ dir: fullPath, depth: current.depth + 1 });
       }
     }
@@ -104,7 +109,15 @@ export function listDirectories(requestedPath?: string): {
   entries: DirectoryEntryItem[];
 } {
   const target = requestedPath?.trim() ? path.resolve(requestedPath.trim()) : os.homedir();
-  if (hasWindowsStreamSegment(target) || !fs.existsSync(target) || !fs.statSync(target).isDirectory()) {
+  let isDir = false;
+  if (!hasWindowsStreamSegment(target)) {
+    try {
+      isDir = fs.statSync(target).isDirectory();
+    } catch {
+      isDir = false;
+    }
+  }
+  if (!isDir) {
     const home = path.resolve(os.homedir());
     if (target === home) return { currentPath: home, parentPath: null, entries: [] };
     return listDirectories(home);

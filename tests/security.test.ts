@@ -92,6 +92,45 @@ describe("Offline & Localhost Security Boundaries", () => {
       ),
       true,
     );
+    // Cross-port loopback origin is blocked unless PRETTY_PI_DEV=1
+    const prevDev = process.env.PRETTY_PI_DEV;
+    delete process.env.PRETTY_PI_DEV;
+    try {
+      assert.equal(
+        isLocalRequestAllowed(
+          fakeReq({
+            host: "127.0.0.1:31415",
+            origin: "http://127.0.0.1:5173",
+          }),
+          true,
+        ),
+        false,
+      );
+      process.env.PRETTY_PI_DEV = "1";
+      assert.equal(
+        isLocalRequestAllowed(
+          fakeReq({
+            host: "127.0.0.1:31415",
+            origin: "http://127.0.0.1:5173",
+          }),
+          true,
+        ),
+        true,
+      );
+      assert.equal(
+        isLocalRequestAllowed(
+          fakeReq({
+            host: "127.0.0.1:31415",
+            origin: "http://evil.localhost:31415",
+          }),
+          true,
+        ),
+        false,
+      );
+    } finally {
+      if (prevDev === undefined) delete process.env.PRETTY_PI_DEV;
+      else process.env.PRETTY_PI_DEV = prevDev;
+    }
   });
 
   it("allows only safe raster image MIME types and rejects SVG", () => {

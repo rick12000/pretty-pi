@@ -30,7 +30,7 @@ import type {
   SlashCommandItem,
   ThinkingLevel,
 } from "../shared/contracts.js";
-import { THINKING_LEVELS } from "../shared/contracts.js";
+import { extractTextFromRawContent, THINKING_LEVELS } from "../shared/contracts.js";
 import { applyAssistantDelta } from "../shared/streaming-reducer.js";
 import { ExtensionUiHost } from "./extension-ui-host.js";
 import {
@@ -272,6 +272,7 @@ export class LiveSession {
   private lastKnownDiskMtimeMs = 0;
   private lastKnownDiskSize = -1;
   private internalWriteDepth = 0;
+  private compactionWriteActive = false;
   private fileWatcher: fs.FSWatcher | null = null;
   private fileWatchDebounce: ReturnType<typeof setTimeout> | null = null;
   private readonly onRuntimeChange: () => void;
@@ -449,7 +450,15 @@ export class LiveSession {
    * this session's `.jsonl` file on disk while this LiveSession is idle.
    */
   hasExternalDiskChange(): boolean {
-    if (this.ephemeral || !this.isAlive() || this.isRunning() || this.internalWriteDepth > 0) return false;
+    if (
+      this.ephemeral ||
+      !this.isAlive() ||
+      this.isRunning() ||
+      this.internalWriteDepth > 0 ||
+      this.compactionWriteActive
+    ) {
+      return false;
+    }
     const file = this.sessionFile;
     if (!file) return false;
     try {
@@ -536,15 +545,7 @@ export class LiveSession {
     const name = this.session.sessionManager.getSessionName();
     let firstMessage = "";
     if (firstUser && firstUser.type === "message" && firstUser.message.role === "user") {
-      const content = firstUser.message.content;
-      if (typeof content === "string") firstMessage = content.trim();
-      else if (Array.isArray(content)) {
-        firstMessage = content
-          .filter((b): b is { type: "text"; text: string } => b.type === "text")
-          .map((b) => b.text)
-          .join(" ")
-          .trim();
-      }
+      firstMessage = extractTextFromRawContent(firstUser.message.content).trim();
     }
     const rawTitle = (name || firstMessage || "New conversation").replace(/\s+/g, " ").trim();
     const title = rawTitle.length > 72 ? `${rawTitle.slice(0, 71)}…` : rawTitle;
@@ -703,12 +704,14 @@ export class LiveSession {
       throw new RuntimeError("Message cannot be empty", 400);
     }
 
+    let registeredRequestId: string | undefined;
     if (options.requestId) {
       this.pruneRequestIds();
       if (this.seenRequestIds.has(options.requestId)) {
         return { accepted: true, duplicate: true, disposition: "started" };
       }
       this.seenRequestIds.set(options.requestId, Date.now());
+      registeredRequestId = options.requestId;
     }
 
     // Serialize prompt admission so rapid back-to-back submissions cannot race
@@ -744,6 +747,9 @@ export class LiveSession {
               this.syncDiskWatermark();
               invalidateSessionFileCache(this.sessionFile);
             }
+            if (!this.isRunning()) {
+              this.startedAt = null;
+            }
             this.emit({
               type: "transcript_reload",
               reason: "bash_done",
@@ -757,7 +763,10 @@ export class LiveSession {
 
       // Handle built-in /compact cleanly when invoked as a slash command
       const trimmed = text.trim();
-      if ((trimmed === "/compact" || trimmed.startsWith("/compact ")) && !this.isRunning()) {
+      if (trimmed === "/compact" || trimmed.startsWith("/compact ")) {
+        if (this.isRunning()) {
+          throw new RuntimeError("Cannot compact while agent is running", 409);
+        }
         const customInstructions = trimmed.slice("/compact".length).trim() || undefined;
         release();
         void this.runCompaction(customInstructions);
@@ -835,6 +844,8 @@ export class LiveSession {
       this.lastError = undefined;
       this.pendingPromptCount++;
       const runStartedAt = Date.now();
+      const runStartLeafId = this.session.sessionManager.getLeafId();
+      let runFailedOrAborted = false;
       this.startedAt = runStartedAt;
       this.broadcastRuntime();
 
@@ -852,6 +863,7 @@ export class LiveSession {
           },
         })
         .catch((err) => {
+          runFailedOrAborted = true;
           release();
           const msg = err instanceof Error ? err.message : String(err);
           if (!/abort/i.test(msg)) {
@@ -868,7 +880,7 @@ export class LiveSession {
           this.activeTools.clear();
           const leafId = this.session.sessionManager.getLeafId();
           const durationMs = Math.max(0, Date.now() - runStartedAt);
-          if (leafId) {
+          if (!runFailedOrAborted && !this.lastError && leafId && leafId !== runStartLeafId) {
             if (this.ephemeral) {
               this.ephemeralRoundDurations.set(leafId, durationMs);
             } else {
@@ -892,6 +904,9 @@ export class LiveSession {
 
       return { accepted: true, disposition: "started" };
     } catch (err) {
+      if (registeredRequestId) {
+        this.seenRequestIds.delete(registeredRequestId);
+      }
       release();
       throw err;
     }
@@ -1002,6 +1017,7 @@ export class LiveSession {
         this.ui.pushNotice(`Compaction failed: ${msg}`, "warning");
       }
     } finally {
+      this.compactionWriteActive = false;
       if (!this.ephemeral) {
         this.syncDiskWatermark();
         invalidateSessionFileCache(this.sessionFile);
@@ -1385,13 +1401,13 @@ export class LiveSession {
       case "compaction_start": {
         this.startedAt ??= Date.now();
         this.lastError = undefined;
-        this.internalWriteDepth++;
+        this.compactionWriteActive = true;
         this.broadcastRuntime();
         this.emitStateChanged();
         break;
       }
       case "compaction_end": {
-        this.internalWriteDepth = Math.max(0, this.internalWriteDepth - 1);
+        this.compactionWriteActive = false;
         if (!this.ephemeral) {
           this.syncDiskWatermark();
           invalidateSessionFileCache(this.sessionFile);
@@ -1609,9 +1625,29 @@ export class SessionRuntimeManager {
   private reloadLocks = new Map<string, Promise<LiveSession>>();
   private sessionSubscribers = new Map<
     string,
-    Map<SessionListener, () => void>
+    Map<SessionListener, { unsub: () => void; onDisconnect?: (err?: unknown) => void }>
   >();
+  private reloadingIds = new Set<string>();
   private globalListeners = new Set<GlobalListener>();
+
+  private closeSubscribers(sessionId: string, err?: unknown): void {
+    const subs = this.sessionSubscribers.get(sessionId);
+    if (!subs) return;
+    const entries = [...subs.entries()];
+    this.sessionSubscribers.delete(sessionId);
+    for (const [, entry] of entries) {
+      try {
+        entry.unsub();
+      } catch {
+        // ignore
+      }
+      try {
+        entry.onDisconnect?.(err);
+      } catch {
+        // ignore
+      }
+    }
+  }
 
   getLiveSession(sessionId: string): LiveSession | undefined {
     const live = this.liveSessions.get(sessionId);
@@ -1750,18 +1786,23 @@ export class SessionRuntimeManager {
       this.sessionSubscribers.set(sessionId, subs);
     }
     let closed = false;
-    subs.set(listener, () => {});
+    subs.set(listener, { unsub: () => {}, onDisconnect: onError });
 
     void this.ensureSession(sessionId)
       .then((live) => {
         if (closed) return;
         const currentSubs = this.sessionSubscribers.get(sessionId);
-        if (!currentSubs || !currentSubs.has(listener)) return;
-        const unsub = live.subscribe(listener);
-        currentSubs.set(listener, unsub);
+        const entry = currentSubs?.get(listener);
+        if (!currentSubs || !entry) return;
+        entry.unsub = live.subscribe(listener);
       })
       .catch((err) => {
-        if (!closed) onError?.(err);
+        if (!closed) {
+          const currentSubs = this.sessionSubscribers.get(sessionId);
+          currentSubs?.delete(listener);
+          if (currentSubs && currentSubs.size === 0) this.sessionSubscribers.delete(sessionId);
+          onError?.(err);
+        }
       });
 
     return () => {
@@ -1769,10 +1810,10 @@ export class SessionRuntimeManager {
       closed = true;
       const currentSubs = this.sessionSubscribers.get(sessionId);
       if (!currentSubs) return;
-      const unsub = currentSubs.get(listener);
+      const entry = currentSubs.get(listener);
       currentSubs.delete(listener);
       if (currentSubs.size === 0) this.sessionSubscribers.delete(sessionId);
-      unsub?.();
+      entry?.unsub();
     };
   }
 
@@ -1804,6 +1845,7 @@ export class SessionRuntimeManager {
         try {
           const quickMgr = SessionManager.open(filePath, path.dirname(filePath));
           const quickTranscript = buildSessionTranscript(quickMgr);
+          const quickTodos = parseTodoStateFromBranch(quickMgr);
           const baseSnap = oldLive?.getSnapshot();
           if (baseSnap) {
             const quickSnap: SessionStreamSnapshot = {
@@ -1812,6 +1854,7 @@ export class SessionRuntimeManager {
               leafId: quickTranscript.leafId,
               model: quickTranscript.model ?? baseSnap.model,
               thinkingLevel: quickTranscript.thinkingLevel,
+              todos: quickTodos,
             };
             for (const listener of [...subs.keys()]) {
               try {
@@ -1826,32 +1869,40 @@ export class SessionRuntimeManager {
         }
       }
 
-      // Dispose old idle session (detaching its listeners first so dispose is clean)
-      if (oldLive) {
-        if (subs) {
-          for (const [listener, unsub] of [...subs.entries()]) {
-            unsub();
-            subs.set(listener, () => {});
+      // Mark reloading so onDisposeSelf keeps subscriber entries alive for re-attachment
+      this.reloadingIds.add(sessionId);
+      try {
+        if (oldLive) {
+          if (subs) {
+            for (const entry of [...subs.values()]) {
+              entry.unsub();
+              entry.unsub = () => {};
+            }
+          }
+          await oldLive.dispose();
+        }
+
+        const fresh = await this.bootSession({ sessionFile: filePath });
+        await fresh.waitForExtensions();
+
+        // Re-attach all still-connected SSE listeners to the fresh session (emits fresh snapshot)
+        const activeSubs = this.sessionSubscribers.get(sessionId);
+        if (activeSubs) {
+          for (const [listener, entry] of [...activeSubs.entries()]) {
+            entry.unsub();
+            entry.unsub = fresh.subscribe(listener);
           }
         }
-        await oldLive.dispose();
+
+        this.notifySessionsChanged("external_disk_sync", sessionId);
+        return fresh;
+      } catch (err) {
+        // Close stranded SSE clients so EventSource reconnects cleanly instead of hanging dead
+        this.closeSubscribers(sessionId, err);
+        throw err;
+      } finally {
+        this.reloadingIds.delete(sessionId);
       }
-
-      const fresh = await this.bootSession({ sessionFile: filePath });
-      await fresh.waitForExtensions();
-
-      // Re-attach all still-connected SSE listeners to the fresh session (emits fresh snapshot)
-      const activeSubs = this.sessionSubscribers.get(sessionId);
-      if (activeSubs) {
-        for (const [listener, oldUnsub] of [...activeSubs.entries()]) {
-          oldUnsub();
-          const newUnsub = fresh.subscribe(listener);
-          activeSubs.set(listener, newUnsub);
-        }
-      }
-
-      this.notifySessionsChanged("external_disk_sync", sessionId);
-      return fresh;
     })().finally(() => {
       this.reloadLocks.delete(sessionId);
     });
@@ -2051,6 +2102,9 @@ export class SessionRuntimeManager {
         if (this.liveSessions.get(live.id) === live) {
           this.liveSessions.delete(live.id);
         }
+        if (!this.reloadingIds.has(live.id)) {
+          this.closeSubscribers(live.id);
+        }
       },
       onExternalDiskChange: () => {
         if (live.ephemeral) return;
@@ -2085,7 +2139,9 @@ export class SessionRuntimeManager {
           if (setup) await setup(fresh);
           if (!freshFile) return null;
           invalidateSessionFileCache(freshFile);
-          return await this.bootSession({ sessionFile: freshFile });
+          const created = await this.bootSession({ sessionFile: freshFile });
+          this.notifySessionsChanged("created", created.id);
+          return created;
         } catch {
           return null;
         }

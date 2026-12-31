@@ -34,8 +34,75 @@ import type {
   SlashCommandItem,
   ThinkingLevel,
 } from "@shared/contracts";
-import { THINKING_LEVELS } from "@shared/contracts";
+import { isSafeRasterImageMimeType, THINKING_LEVELS } from "@shared/contracts";
 import { api } from "../api";
+
+const MAX_ATTACHMENTS = 16;
+const MAX_SINGLE_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_TOTAL_IMAGE_BYTES = 11 * 1024 * 1024; // leaves headroom for JSON/base64 inside 16MB server cap
+
+function CapabilityPill({
+  icon: Icon,
+  label,
+  disabled,
+  locked,
+  disabledLabel,
+  enabledLabel,
+  onToggle,
+}: {
+  icon: React.ComponentType<{ className?: string }>;
+  label: string;
+  disabled: boolean;
+  locked: boolean;
+  disabledLabel: string;
+  enabledLabel: string;
+  onToggle?: () => void;
+}) {
+  const strikeBar = disabled && (
+    <span
+      aria-hidden="true"
+      className={`pointer-events-none absolute left-1/2 top-1/2 w-[125%] h-[1.5px] -translate-x-1/2 -translate-y-1/2 -rotate-[18deg] ${
+        locked ? "bg-[var(--text-muted)]/80" : "bg-[var(--text-muted)]/85"
+      }`}
+    />
+  );
+
+  if (locked) {
+    return (
+      <span
+        aria-label={disabled ? disabledLabel : enabledLabel}
+        className={`relative overflow-hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border cursor-default select-none shrink-0 ${
+          disabled
+            ? "border-[var(--border-subtle)]/70 text-[var(--text-muted)] opacity-60"
+            : "bg-[var(--accent-soft)]/80 border-[var(--accent)]/35 text-[var(--accent-btn-text)]/90"
+        }`}
+      >
+        <Icon className="w-3 h-3 shrink-0" />
+        <span>{label}</span>
+        <Lock className="w-2.5 h-2.5 opacity-70 shrink-0" />
+        {strikeBar}
+      </span>
+    );
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => onToggle?.()}
+      aria-pressed={!disabled}
+      aria-label={disabled ? disabledLabel : enabledLabel}
+      className={`relative overflow-hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors shrink-0 ${
+        disabled
+          ? "border-[var(--border-subtle)] text-[var(--text-muted)] opacity-65 hover:opacity-90 hover:bg-[var(--bg-hover)]"
+          : "bg-[var(--accent-soft)] border-[var(--accent)]/45 text-[var(--accent-btn-text)] hover:opacity-90"
+      }`}
+    >
+      <Icon className="w-3 h-3 shrink-0" />
+      <span>{label}</span>
+      {strikeBar}
+    </button>
+  );
+}
 
 export interface SessionTokenTotals {
   input: number;
@@ -125,9 +192,12 @@ export function Composer({
   onCompact,
 }: Props) {
   const [images, setImages] = useState<ImageAttachmentInput[]>([]);
+  const [attachmentNotice, setAttachmentNotice] = useState<string | null>(null);
   const [behavior, setBehavior] = useState<RunningSendBehavior>(defaultRunningBehavior);
   const [sending, setSending] = useState(false);
   const [nowTick, setNowTick] = useState(Date.now());
+  const sessionIdRef = useRef<string | null>(sessionId);
+  sessionIdRef.current = sessionId;
 
   // Popovers
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
@@ -142,6 +212,7 @@ export function Composer({
   const [commands, setCommands] = useState<SlashCommandItem[]>([]);
   const [argCompletions, setArgCompletions] = useState<ArgumentCompletionItem[]>([]);
   const [fileSuggestions, setFileSuggestions] = useState<FileSuggestionItem[]>([]);
+  const [commandMenuDismissed, setCommandMenuDismissed] = useState(false);
   const [activeMenuIndex, setActiveMenuIndex] = useState(0);
 
   const internalTextareaRef = useRef<HTMLTextAreaElement | null>(null);
@@ -169,6 +240,18 @@ export function Composer({
     const timer = setInterval(() => setNowTick(Date.now()), 1000);
     return () => clearInterval(timer);
   }, [isRunning, runtime.startedAt]);
+
+  // Clear transient attachments/notices when switching conversations
+  useEffect(() => {
+    setImages([]);
+    setAttachmentNotice(null);
+    setCommandMenuDismissed(false);
+  }, [sessionId]);
+
+  // Re-enable slash command menu whenever draft changes
+  useEffect(() => {
+    setCommandMenuDismissed(false);
+  }, [draft]);
 
   // Load slash commands for the active session
   useEffect(() => {
@@ -312,7 +395,9 @@ export function Composer({
 
   const activeCompletionCount =
     slashMatch?.kind === "command"
-      ? slashMatch.items.length
+      ? commandMenuDismissed
+        ? 0
+        : slashMatch.items.length
       : slashMatch?.kind === "arg"
         ? argCompletions.length
         : atMatch
@@ -345,41 +430,67 @@ export function Composer({
     }
   };
 
-  const addImageFiles = useCallback(async (files: FileList | File[]) => {
-    const allowedMimes = new Set(["image/png", "image/jpeg", "image/webp", "image/gif"]);
-    const next: ImageAttachmentInput[] = [];
-    for (const file of Array.from(files)) {
-      if (!allowedMimes.has(file.type.toLowerCase())) continue;
-      if (file.size > 10 * 1024 * 1024) continue;
-      const data = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => {
-          const result = String(reader.result || "");
-          const comma = result.indexOf(",");
-          resolve(comma >= 0 ? result.slice(comma + 1) : result);
-        };
-        reader.onerror = () => reject(reader.error);
-        reader.readAsDataURL(file);
-      });
-      next.push({ data, mimeType: file.type, name: file.name });
-    }
-    if (next.length > 0) setImages((prev) => [...prev, ...next]);
-  }, []);
+  const addImageFiles = useCallback(
+    async (files: FileList | File[]) => {
+      setAttachmentNotice(null);
+      const next: ImageAttachmentInput[] = [];
+      let totalBytes = images.reduce((sum, img) => sum + Math.floor((img.data.length * 3) / 4), 0);
+      let skippedReason: string | null = null;
+
+      for (const file of Array.from(files)) {
+        if (!isSafeRasterImageMimeType(file.type)) {
+          skippedReason = "Only PNG, JPEG, WebP, and GIF images are supported.";
+          continue;
+        }
+        if (images.length + next.length >= MAX_ATTACHMENTS) {
+          skippedReason = `Maximum ${MAX_ATTACHMENTS} image attachments per message.`;
+          break;
+        }
+        if (file.size > MAX_SINGLE_IMAGE_BYTES) {
+          skippedReason = `"${file.name}" exceeds the 10 MB image limit.`;
+          continue;
+        }
+        if (totalBytes + file.size > MAX_TOTAL_IMAGE_BYTES) {
+          skippedReason = "Combined attachments exceed the 16 MB upload limit.";
+          break;
+        }
+        const data = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const result = String(reader.result || "");
+            const comma = result.indexOf(",");
+            resolve(comma >= 0 ? result.slice(comma + 1) : result);
+          };
+          reader.onerror = () => reject(reader.error);
+          reader.readAsDataURL(file);
+        });
+        totalBytes += file.size;
+        next.push({ data, mimeType: file.type, name: file.name });
+      }
+      if (next.length > 0) setImages((prev) => [...prev, ...next]);
+      if (skippedReason) setAttachmentNotice(skippedReason);
+    },
+    [images],
+  );
 
   const handleSubmit = async () => {
     if (disabled || sending) return;
     if (!draft.trim() && images.length === 0) return;
     const textToSend = draft;
     const imagesToSend = images;
+    const originSessionId = sessionId;
     setSending(true);
+    setAttachmentNotice(null);
     onDraftChange("");
     setImages([]);
     try {
       await onSend(textToSend, imagesToSend, behavior);
     } catch {
-      // Restore draft if submission failed
-      onDraftChange(textToSend);
-      setImages(imagesToSend);
+      // Restore draft only if the user is still on the originating session
+      if (sessionIdRef.current === originSessionId) {
+        onDraftChange(textToSend);
+        setImages(imagesToSend);
+      }
     } finally {
       setSending(false);
     }
@@ -568,25 +679,41 @@ export function Composer({
         )}
 
         {/* Attached Image Thumbnails */}
-        {images.length > 0 && (
-          <div className="px-3.5 pt-3 flex flex-wrap gap-2">
-            {images.map((img, i) => (
-              <div key={i} className="relative group">
-                <img
-                  src={`data:${img.mimeType};base64,${img.data}`}
-                  alt={img.name || "Attachment"}
-                  className="h-14 w-14 object-cover rounded-lg border border-[var(--border-subtle)]"
-                />
+        {(images.length > 0 || attachmentNotice) && (
+          <div className="px-3.5 pt-3 space-y-1.5">
+            {images.length > 0 && (
+              <div className="flex flex-wrap gap-2">
+                {images.map((img, i) => (
+                  <div key={i} className="relative group">
+                    <img
+                      src={`data:${img.mimeType};base64,${img.data}`}
+                      alt={img.name || "Attachment"}
+                      className="h-14 w-14 object-cover rounded-lg border border-[var(--border-subtle)]"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setImages((prev) => prev.filter((_, idx) => idx !== i))}
+                      className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-strong)] flex items-center justify-center text-[var(--text-primary)]"
+                      aria-label="Remove image"
+                    >
+                      <X className="w-2.5 h-2.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {attachmentNotice && (
+              <div className="flex items-center justify-between gap-2 text-[11px] text-[var(--danger)]">
+                <span>{attachmentNotice}</span>
                 <button
                   type="button"
-                  onClick={() => setImages((prev) => prev.filter((_, idx) => idx !== i))}
-                  className="absolute -top-1.5 -right-1.5 w-4 h-4 rounded-full bg-[var(--bg-elevated)] border border-[var(--border-strong)] flex items-center justify-center text-[var(--text-primary)]"
-                  aria-label="Remove image"
+                  onClick={() => setAttachmentNotice(null)}
+                  className="underline shrink-0"
                 >
-                  <X className="w-2.5 h-2.5" />
+                  Dismiss
                 </button>
               </div>
-            ))}
+            )}
           </div>
         )}
 
@@ -638,6 +765,7 @@ export function Composer({
               }
               if (e.key === "Escape") {
                 e.preventDefault();
+                setCommandMenuDismissed(true);
                 setArgCompletions([]);
                 setFileSuggestions([]);
                 return;
@@ -863,113 +991,47 @@ export function Composer({
               )}
             </div>
 
-            {/* Web Access / Subagents Control (optional — only rendered when withdrawable packages exist)
-                - Draft (!sessionId): interactive toggle (chosen once before starting)
-                - Active/stored session (sessionId): visually locked to that session's state */}
-            {webAccessControlAvailable &&
-              (!sessionId ? (
-                <button
-                  type="button"
-                  onClick={() => onToggleNoWebAccess?.()}
-                  aria-pressed={!noWebAccess}
-                  aria-label={
-                    noWebAccess
-                      ? "Web tools disabled for new chat (click to enable)"
-                      : "Web tools enabled for new chat (click to disable)"
-                  }
-                  className={`relative overflow-hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors shrink-0 ${
-                    noWebAccess
-                      ? "border-[var(--border-subtle)] text-[var(--text-muted)] opacity-65 hover:opacity-90 hover:bg-[var(--bg-hover)]"
-                      : "bg-[var(--accent-soft)] border-[var(--accent)]/45 text-[var(--accent-btn-text)] hover:opacity-90"
-                  }`}
-                >
-                  <Globe className="w-3 h-3 shrink-0" />
-                  <span>Web</span>
-                  {noWebAccess && (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute left-1/2 top-1/2 w-[125%] h-[1.5px] -translate-x-1/2 -translate-y-1/2 -rotate-[18deg] bg-[var(--text-muted)]/85"
-                    />
-                  )}
-                </button>
-              ) : (
-                <span
-                  aria-label={
-                    noWebAccess
-                      ? "Web tools disabled and locked for this conversation"
-                      : "Web tools enabled and locked for this conversation"
-                  }
-                  className={`relative overflow-hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border cursor-default select-none shrink-0 ${
-                    noWebAccess
-                      ? "border-[var(--border-subtle)]/70 text-[var(--text-muted)] opacity-60"
-                      : "bg-[var(--accent-soft)]/80 border-[var(--accent)]/35 text-[var(--accent-btn-text)]/90"
-                  }`}
-                >
-                  <Globe className="w-3 h-3 shrink-0" />
-                  <span>Web</span>
-                  <Lock className="w-2.5 h-2.5 opacity-70 shrink-0" />
-                  {noWebAccess && (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute left-1/2 top-1/2 w-[125%] h-[1.5px] -translate-x-1/2 -translate-y-1/2 -rotate-[18deg] bg-[var(--text-muted)]/80"
-                    />
-                  )}
-                </span>
-              ))}
+            {/* Web Access / Subagents Control (optional — only rendered when withdrawable packages exist) */}
+            {webAccessControlAvailable && (
+              <CapabilityPill
+                icon={Globe}
+                label="Web"
+                disabled={noWebAccess}
+                locked={Boolean(sessionId)}
+                disabledLabel={
+                  sessionId
+                    ? "Web tools disabled and locked for this conversation"
+                    : "Web tools disabled for new chat (click to enable)"
+                }
+                enabledLabel={
+                  sessionId
+                    ? "Web tools enabled and locked for this conversation"
+                    : "Web tools enabled for new chat (click to disable)"
+                }
+                onToggle={onToggleNoWebAccess}
+              />
+            )}
 
-            {/* Command Gate Control (optional — only rendered when command-gate extension exists)
-                - Draft (!sessionId): interactive toggle (defaults to ON / policed)
-                - Active/stored session (sessionId): visually locked to that session's state */}
-            {commandGateAvailable &&
-              (!sessionId ? (
-                <button
-                  type="button"
-                  onClick={() => onToggleNoCommandGate?.()}
-                  aria-pressed={!noCommandGate}
-                  aria-label={
-                    noCommandGate
-                      ? "Command gate disabled for new chat (click to enable)"
-                      : "Command gate enabled for new chat (click to disable)"
-                  }
-                  className={`relative overflow-hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border transition-colors shrink-0 ${
-                    noCommandGate
-                      ? "border-[var(--border-subtle)] text-[var(--text-muted)] opacity-65 hover:opacity-90 hover:bg-[var(--bg-hover)]"
-                      : "bg-[var(--accent-soft)] border-[var(--accent)]/45 text-[var(--accent-btn-text)] hover:opacity-90"
-                  }`}
-                >
-                  <ShieldCheck className="w-3 h-3 shrink-0" />
-                  <span>Gate</span>
-                  {noCommandGate && (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute left-1/2 top-1/2 w-[125%] h-[1.5px] -translate-x-1/2 -translate-y-1/2 -rotate-[18deg] bg-[var(--text-muted)]/85"
-                    />
-                  )}
-                </button>
-              ) : (
-                <span
-                  aria-label={
-                    noCommandGate
-                      ? "Command gate disabled and locked for this conversation"
-                      : "Command gate enabled and locked for this conversation"
-                  }
-                  className={`relative overflow-hidden inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium border cursor-default select-none shrink-0 ${
-                    noCommandGate
-                      ? "border-[var(--border-subtle)]/70 text-[var(--text-muted)] opacity-60"
-                      : "bg-[var(--accent-soft)]/80 border-[var(--accent)]/35 text-[var(--accent-btn-text)]/90"
-                  }`}
-                >
-                  <ShieldCheck className="w-3 h-3 shrink-0" />
-                  <span>Gate</span>
-                  <Lock className="w-2.5 h-2.5 opacity-70 shrink-0" />
-                  {noCommandGate && (
-                    <span
-                      aria-hidden="true"
-                      className="pointer-events-none absolute left-1/2 top-1/2 w-[125%] h-[1.5px] -translate-x-1/2 -translate-y-1/2 -rotate-[18deg] bg-[var(--text-muted)]/80"
-                    />
-                  )}
-                </span>
-              ))}
+            {/* Command Gate Control (optional — only rendered when command-gate extension exists) */}
+            {commandGateAvailable && (
+              <CapabilityPill
+                icon={ShieldCheck}
+                label="Gate"
+                disabled={noCommandGate}
+                locked={Boolean(sessionId)}
+                disabledLabel={
+                  sessionId
+                    ? "Command gate disabled and locked for this conversation"
+                    : "Command gate disabled for new chat (click to enable)"
+                }
+                enabledLabel={
+                  sessionId
+                    ? "Command gate enabled and locked for this conversation"
+                    : "Command gate enabled for new chat (click to disable)"
+                }
+                onToggle={onToggleNoCommandGate}
+              />
+            )}
 
             {/* Context Usage & Session Token Details Hover Popover */}
             {(contextUsage || sessionTokens.total > 0) && (() => {
@@ -1013,8 +1075,9 @@ export function Composer({
                       setModelMenuOpen(false);
                       setThinkingMenuOpen(false);
                       setSendMenuOpen(false);
-                      setContextPopoverPinned((v) => !v);
-                      setContextPopoverOpen((v) => !v);
+                      const next = !contextPopoverPinned;
+                      setContextPopoverPinned(next);
+                      setContextPopoverOpen(next);
                     }}
                     aria-expanded={isOpen}
                     aria-label="Context and token usage details"

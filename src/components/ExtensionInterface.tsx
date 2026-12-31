@@ -69,6 +69,8 @@ export function ExtensionBlockingPanel({
   );
   const [remainingSec, setRemainingSec] = useState<number | null>(null);
   const customBoxRef = useRef<HTMLDivElement | null>(null);
+  const onCustomResizeRef = useRef(onCustomResize);
+  onCustomResizeRef.current = onCustomResize;
 
   useEffect(() => {
     if (request.method === "editor") setInputValue(request.prefill ?? "");
@@ -80,17 +82,17 @@ export function ExtensionBlockingPanel({
     const el = customBoxRef.current;
     if (!el) return;
     el.focus();
-    if (!onCustomResize || typeof ResizeObserver === "undefined") return;
+    if (!onCustomResizeRef.current || typeof ResizeObserver === "undefined") return;
     const measure = () => {
       const cols = Math.max(40, Math.floor((el.clientWidth - 24) / 7.4));
       const rows = Math.max(12, Math.floor(280 / 18));
-      onCustomResize(request.id, cols, rows);
+      onCustomResizeRef.current?.(request.id, cols, rows);
     };
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
-  }, [request.id, request.method, onCustomResize]);
+  }, [request.id, request.method]);
 
   useEffect(() => {
     const expiresAt = "expiresAt" in request ? request.expiresAt : undefined;
@@ -192,7 +194,14 @@ export function ExtensionBlockingPanel({
           void onRespond({ id: request.id, value: inputValue });
         }}
       >
-        <div className="text-xs font-semibold text-[var(--text-primary)] mb-2">{request.title}</div>
+        <div className="flex items-center justify-between gap-2 mb-2">
+          <div className="text-xs font-semibold text-[var(--text-primary)]">{request.title}</div>
+          {remainingSec !== null && (
+            <span className="text-[11px] font-mono text-[var(--text-muted)] shrink-0">
+              {remainingSec}s
+            </span>
+          )}
+        </div>
         {request.method === "editor" ? (
           <textarea
             value={inputValue}

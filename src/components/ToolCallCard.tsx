@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
 import type { ActiveToolExecution, DisplayMessage } from "@shared/contracts";
+import { extractTextFromRawContent, isSafeRasterImageMimeType } from "@shared/contracts";
 import { AnsiView } from "./AnsiView";
 
 interface Props {
@@ -132,10 +133,7 @@ export const ToolCallCard = memo(function ToolCallCard({
 
   const resultText = useMemo(() => {
     if (!result) return active?.partialOutput || "";
-    return result.content
-      .filter((b): b is { type: "text"; text: string } => b.type === "text")
-      .map((b) => b.text)
-      .join("\n");
+    return extractTextFromRawContent(result.content);
   }, [result, active?.partialOutput]);
 
   const resultImages = useMemo(() => {
@@ -242,7 +240,7 @@ export const ToolCallCard = memo(function ToolCallCard({
                     const src =
                       img.url && /^\/|^blob:|^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(img.url)
                         ? img.url
-                        : img.data && /^image\/(png|jpeg|jpg|webp|gif)$/i.test(img.mimeType)
+                        : img.data && isSafeRasterImageMimeType(img.mimeType)
                           ? `data:${img.mimeType};base64,${img.data}`
                           : "";
                     if (!src) return null;

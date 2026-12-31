@@ -107,13 +107,19 @@ export const Sidebar = memo(function Sidebar({
       setSearchResults(null);
       return;
     }
+    let cancelled = false;
     const timer = setTimeout(() => {
       void api
         .searchSessions(trimmed)
-        .then((res) => setSearchResults(res.results))
+        .then((res) => {
+          if (!cancelled) setSearchResults(res.results);
+        })
         .catch(() => {});
     }, 180);
-    return () => clearTimeout(timer);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, [query]);
 
   useEffect(() => {
@@ -126,8 +132,15 @@ export const Sidebar = memo(function Sidebar({
   useEffect(() => {
     if (!menuSessionId) return;
     const close = () => setMenuSessionId(null);
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
     window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("click", close);
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [menuSessionId]);
 
   const activeRunsCount = useMemo(
@@ -175,7 +188,11 @@ export const Sidebar = memo(function Sidebar({
     const trimmed = renameValue.trim();
     setRenamingId(null);
     if (!trimmed) return;
-    await onRenameSession(id, trimmed);
+    try {
+      await onRenameSession(id, trimmed);
+    } catch {
+      // ignore failed rename to avoid unhandled rejection
+    }
   };
 
   return (

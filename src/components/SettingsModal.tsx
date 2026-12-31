@@ -17,6 +17,7 @@ interface Props {
   open: boolean;
   settings: AppSettings | null;
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
+  onTrustChanged?: () => void;
   onClose: () => void;
 }
 
@@ -26,10 +27,20 @@ export function SettingsModal({
   open,
   settings,
   onUpdateSettings,
+  onTrustChanged,
   onClose,
 }: Props) {
   const [tab, setTab] = useState<Tab>("general");
   const [integrations, setIntegrations] = useState<IntegrationsOverview | null>(null);
+  const [trustError, setTrustError] = useState<string | null>(null);
+  const [idleInput, setIdleInput] = useState("");
+  const [maxRunsInput, setMaxRunsInput] = useState("");
+
+  useEffect(() => {
+    if (!settings) return;
+    setIdleInput(String(settings.idleTimeoutMinutes));
+    setMaxRunsInput(String(settings.maxConcurrentRuns));
+  }, [settings?.idleTimeoutMinutes, settings?.maxConcurrentRuns]);
 
   const loadIntegrations = async () => {
     try {
@@ -41,10 +52,15 @@ export function SettingsModal({
   };
 
   useEffect(() => {
-    if (open) {
-      void loadIntegrations();
-    }
-  }, [open]);
+    if (!open) return;
+    setTrustError(null);
+    void loadIntegrations();
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, onClose]);
 
   if (!open || !settings) return null;
 
@@ -162,10 +178,23 @@ export function SettingsModal({
                       type="number"
                       min={0}
                       max={240}
-                      value={settings.idleTimeoutMinutes}
-                      onChange={(e) =>
-                        void onUpdateSettings({ idleTimeoutMinutes: Number(e.target.value) || 0 })
-                      }
+                      value={idleInput}
+                      onChange={(e) => setIdleInput(e.target.value)}
+                      onBlur={() => {
+                        const parsed = Number(idleInput);
+                        if (idleInput.trim() === "" || !Number.isFinite(parsed)) {
+                          setIdleInput(String(settings.idleTimeoutMinutes));
+                          return;
+                        }
+                        const clamped = Math.max(0, Math.min(240, Math.round(parsed)));
+                        setIdleInput(String(clamped));
+                        if (clamped !== settings.idleTimeoutMinutes) {
+                          void onUpdateSettings({ idleTimeoutMinutes: clamped }).catch(() => {});
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                      }}
                       className="w-full rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2.5 py-1.5 font-mono text-xs focus:outline-none focus:border-[var(--accent)]"
                     />
                   </label>
@@ -177,10 +206,23 @@ export function SettingsModal({
                       type="number"
                       min={0}
                       max={16}
-                      value={settings.maxConcurrentRuns}
-                      onChange={(e) =>
-                        void onUpdateSettings({ maxConcurrentRuns: Number(e.target.value) || 0 })
-                      }
+                      value={maxRunsInput}
+                      onChange={(e) => setMaxRunsInput(e.target.value)}
+                      onBlur={() => {
+                        const parsed = Number(maxRunsInput);
+                        if (maxRunsInput.trim() === "" || !Number.isFinite(parsed)) {
+                          setMaxRunsInput(String(settings.maxConcurrentRuns));
+                          return;
+                        }
+                        const clamped = Math.max(0, Math.min(16, Math.round(parsed)));
+                        setMaxRunsInput(String(clamped));
+                        if (clamped !== settings.maxConcurrentRuns) {
+                          void onUpdateSettings({ maxConcurrentRuns: clamped }).catch(() => {});
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") (e.currentTarget as HTMLInputElement).blur();
+                      }}
                       className="w-full rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] px-2.5 py-1.5 font-mono text-xs focus:outline-none focus:border-[var(--accent)]"
                     />
                   </label>
@@ -281,6 +323,11 @@ export function SettingsModal({
                 <div className="font-medium text-[var(--text-primary)] mb-1.5">
                   Workspace Trust Decisions ({integrations.trustedProjects.length})
                 </div>
+                {trustError && (
+                  <div className="mb-2 rounded-lg bg-[var(--danger-soft)] border border-[var(--danger)]/35 px-3 py-1.5 text-[11px] text-[var(--danger)]">
+                    {trustError}
+                  </div>
+                )}
                 {integrations.trustedProjects.length === 0 ? (
                   <div className="text-[var(--text-muted)]">No saved trust decisions yet.</div>
                 ) : (
@@ -297,8 +344,14 @@ export function SettingsModal({
                         <button
                           type="button"
                           onClick={async () => {
-                            await api.setProjectTrust(tp.path, !tp.decision);
-                            await loadIntegrations();
+                            setTrustError(null);
+                            try {
+                              await api.setProjectTrust(tp.path, !tp.decision);
+                              await loadIntegrations();
+                              onTrustChanged?.();
+                            } catch (err) {
+                              setTrustError(err instanceof Error ? err.message : String(err));
+                            }
                           }}
                           className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-medium shrink-0 ${
                             tp.decision

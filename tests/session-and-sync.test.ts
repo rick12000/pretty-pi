@@ -7,6 +7,58 @@ import { ExtensionUiHost } from "../server/extension-ui-host.ts";
 import { createPrettyPiServer } from "../server/app.ts";
 import { forkSessionOnDisk } from "../server/session-store.ts";
 
+function listFilesRecursive(dir: string): string[] {
+  if (!fs.existsSync(dir)) return [];
+  const out: string[] = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...listFilesRecursive(full));
+    else out.push(full);
+  }
+  return out.sort();
+}
+
+async function withTempAgentDir<T>(
+  setup: (agentDir: string) => void,
+  fn: (agentDir: string) => Promise<T>,
+): Promise<T> {
+  const prev = process.env.PI_CODING_AGENT_DIR;
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-agent-"));
+  try {
+    setup(tmpDir);
+    process.env.PI_CODING_AGENT_DIR = tmpDir;
+    return await fn(tmpDir);
+  } finally {
+    if (prev === undefined) delete process.env.PI_CODING_AGENT_DIR;
+    else process.env.PI_CODING_AGENT_DIR = prev;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+function writeMinimalModels(agentDir: string): void {
+  fs.writeFileSync(
+    path.join(agentDir, "models.json"),
+    JSON.stringify({
+      providers: {
+        "local-test": {
+          baseUrl: "http://127.0.0.1:18080/v1",
+          api: "openai-completions",
+          models: [
+            { id: "model-a", reasoning: true, input: ["text"], contextWindow: 65536, maxTokens: 8192 },
+            { id: "model-b", reasoning: false, input: ["text"], contextWindow: 32768, maxTokens: 4096 },
+          ],
+        },
+      },
+    }),
+    "utf8",
+  );
+  fs.writeFileSync(
+    path.join(agentDir, "settings.json"),
+    JSON.stringify({ defaultProvider: "local-test", defaultModel: "model-a" }),
+    "utf8",
+  );
+}
+
 describe("Extension UI Host (TUI mode compatibility)", () => {
   it("handles confirm, select, input, widgets, and custom TUI keyboard input", async () => {
     const opened: string[] = [];
@@ -647,197 +699,219 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
   });
 
   it("keeps ephemeral anonymous sessions strictly in memory with zero disk or sidebar persistence", async () => {
-    const { getSessionsRootDir } = await import("../server/session-store.ts");
-    const { getAgentDir } = await import("@earendil-works/pi-coding-agent");
+    await withTempAgentDir(writeMinimalModels, async (agentDir) => {
+      const sessionsDir = path.join(agentDir, "sessions");
+      const uiStatePath = path.join(agentDir, "pretty-pi-ui.json");
+      const filesBefore = listFilesRecursive(sessionsDir);
+      const uiStateBefore = fs.existsSync(uiStatePath) ? fs.readFileSync(uiStatePath, "utf8") : null;
 
-    const listFilesRecursive = (dir: string): string[] => {
-      if (!fs.existsSync(dir)) return [];
-      const out: string[] = [];
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) out.push(...listFilesRecursive(full));
-        else out.push(full);
+      const app = createPrettyPiServer();
+      await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+      const addr = app.server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const base = `http://127.0.0.1:${port}`;
+
+      try {
+        // 1. Create ephemeral session
+        const createRes = await fetch(`${base}/api/sessions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
+        });
+        assert.equal(createRes.status, 201);
+        const created = (await createRes.json()) as {
+          session: { id: string; path: string; ephemeral?: boolean };
+          detail: { ephemeral?: boolean; runtimeSnapshot: { ephemeral?: boolean } };
+        };
+        const sid = created.session.id;
+        assert.equal(created.session.ephemeral, true);
+        assert.equal(created.detail.ephemeral, true);
+        assert.equal(created.detail.runtimeSnapshot.ephemeral, true);
+        assert.equal(created.session.path, "");
+
+        // Underlying Pi SessionManager must be non-persistent
+        const live = app.runtime.getLiveSession(sid);
+        assert.ok(live);
+        assert.equal(live.ephemeral, true);
+        assert.equal(live.session.sessionManager.isPersisted(), false);
+        assert.equal(live.sessionFile, "");
+
+        // 2. Invisible to sidebar listing, runtime statuses, and transient summaries
+        const listRes = await fetch(`${base}/api/sessions`);
+        const listBody = (await listRes.json()) as { sessions: Array<{ id: string }> };
+        assert.equal(listBody.sessions.some((s) => s.id === sid), false);
+        assert.equal(sid in app.runtime.getAllRuntimeStatuses(), false);
+        assert.equal(app.runtime.getTransientSummaries().some((s) => s.id === sid), false);
+
+        // 3. Disallow rename, archive, and fork
+        const patchRes = await fetch(`${base}/api/sessions/${sid}`, {
+          method: "PATCH",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ name: "Should fail" }),
+        });
+        assert.equal(patchRes.status, 409);
+
+        const forkRes = await fetch(`${base}/api/sessions/${sid}/fork`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({}),
+        });
+        assert.equal(forkRes.status, 409);
+
+        // 4. Readable and mutable in memory while active
+        const detailRes = await fetch(`${base}/api/sessions/${sid}`);
+        assert.equal(detailRes.status, 200);
+        const detailBody = (await detailRes.json()) as { ephemeral?: boolean };
+        assert.equal(detailBody.ephemeral, true);
+
+        // 5. Explicit delete disposes completely and subsequent GET returns 404
+        const delRes = await fetch(`${base}/api/sessions/${sid}`, { method: "DELETE" });
+        assert.equal(delRes.status, 200);
+        assert.equal(app.runtime.getLiveSession(sid), undefined);
+
+        const afterDelRes = await fetch(`${base}/api/sessions/${sid}`);
+        assert.equal(afterDelRes.status, 404);
+
+        // 6. Zero files created in sessions/ and zero writes to pretty-pi-ui.json
+        const filesAfter = listFilesRecursive(sessionsDir);
+        const uiStateAfter = fs.existsSync(uiStatePath) ? fs.readFileSync(uiStatePath, "utf8") : null;
+        assert.deepEqual(filesAfter, filesBefore);
+        assert.equal(uiStateAfter, uiStateBefore);
+      } finally {
+        await app.close();
       }
-      return out.sort();
-    };
-
-    const sessionsDir = getSessionsRootDir();
-    const uiStatePath = path.join(getAgentDir(), "pretty-pi-ui.json");
-    const filesBefore = listFilesRecursive(sessionsDir);
-    const uiStateBefore = fs.existsSync(uiStatePath) ? fs.readFileSync(uiStatePath, "utf8") : null;
-
-    const app = createPrettyPiServer();
-    await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
-    const addr = app.server.address();
-    const port = typeof addr === "object" && addr ? addr.port : 0;
-    const base = `http://127.0.0.1:${port}`;
-
-    try {
-      // 1. Create ephemeral session
-      const createRes = await fetch(`${base}/api/sessions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
-      });
-      assert.equal(createRes.status, 201);
-      const created = (await createRes.json()) as {
-        session: { id: string; path: string; ephemeral?: boolean };
-        detail: { ephemeral?: boolean; runtimeSnapshot: { ephemeral?: boolean } };
-      };
-      const sid = created.session.id;
-      assert.equal(created.session.ephemeral, true);
-      assert.equal(created.detail.ephemeral, true);
-      assert.equal(created.detail.runtimeSnapshot.ephemeral, true);
-      assert.equal(created.session.path, "");
-
-      // Underlying Pi SessionManager must be non-persistent
-      const live = app.runtime.getLiveSession(sid);
-      assert.ok(live);
-      assert.equal(live.ephemeral, true);
-      assert.equal(live.session.sessionManager.isPersisted(), false);
-      assert.equal(live.sessionFile, "");
-
-      // 2. Invisible to sidebar listing, runtime statuses, and transient summaries
-      const listRes = await fetch(`${base}/api/sessions`);
-      const listBody = (await listRes.json()) as { sessions: Array<{ id: string }> };
-      assert.equal(listBody.sessions.some((s) => s.id === sid), false);
-      assert.equal(sid in app.runtime.getAllRuntimeStatuses(), false);
-      assert.equal(app.runtime.getTransientSummaries().some((s) => s.id === sid), false);
-
-      // 3. Disallow rename, archive, and fork
-      const patchRes = await fetch(`${base}/api/sessions/${sid}`, {
-        method: "PATCH",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ name: "Should fail" }),
-      });
-      assert.equal(patchRes.status, 409);
-
-      const forkRes = await fetch(`${base}/api/sessions/${sid}/fork`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({}),
-      });
-      assert.equal(forkRes.status, 409);
-
-      // 4. Readable and mutable in memory while active
-      const detailRes = await fetch(`${base}/api/sessions/${sid}`);
-      assert.equal(detailRes.status, 200);
-      const detailBody = (await detailRes.json()) as { ephemeral?: boolean };
-      assert.equal(detailBody.ephemeral, true);
-
-      // 5. Explicit delete disposes completely and subsequent GET returns 404
-      const delRes = await fetch(`${base}/api/sessions/${sid}`, { method: "DELETE" });
-      assert.equal(delRes.status, 200);
-      assert.equal(app.runtime.getLiveSession(sid), undefined);
-
-      const afterDelRes = await fetch(`${base}/api/sessions/${sid}`);
-      assert.equal(afterDelRes.status, 404);
-
-      // 6. Zero files created in ~/.pi/agent/sessions/ and zero writes to pretty-pi-ui.json
-      const filesAfter = listFilesRecursive(sessionsDir);
-      const uiStateAfter = fs.existsSync(uiStatePath) ? fs.readFileSync(uiStatePath, "utf8") : null;
-      assert.deepEqual(filesAfter, filesBefore);
-      assert.equal(uiStateAfter, uiStateBefore);
-    } finally {
-      await app.close();
-    }
+    });
   });
 
   it("enforces per-session noWebAccess without leaking process env and stacks with ephemeral mode", async () => {
-    const { getSessionsRootDir, NO_WEB_ACCESS_CUSTOM_TYPE, readNoWebAccessFlag } = await import(
+    const { NO_WEB_ACCESS_CUSTOM_TYPE, readNoWebAccessFlag } = await import(
       "../server/session-store.ts"
     );
     const { SessionManager } = await import("@earendil-works/pi-coding-agent");
 
-    const listFilesRecursive = (dir: string): string[] => {
-      if (!fs.existsSync(dir)) return [];
-      const out: string[] = [];
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
-        const full = path.join(dir, entry.name);
-        if (entry.isDirectory()) out.push(...listFilesRecursive(full));
-        else out.push(full);
-      }
-      return out.sort();
-    };
+    await withTempAgentDir(
+      (agentDir) => {
+        writeMinimalModels(agentDir);
+        const extWeb = path.join(agentDir, "npm", "node_modules", "pi-web-access");
+        const extSub = path.join(agentDir, "npm", "node_modules", "pi-subagents");
+        fs.mkdirSync(extWeb, { recursive: true });
+        fs.mkdirSync(extSub, { recursive: true });
+        fs.writeFileSync(
+          path.join(extWeb, "package.json"),
+          JSON.stringify({ name: "pi-web-access", version: "1.0.0", pi: { extensions: ["./index.ts"] } }),
+          "utf8",
+        );
+        fs.writeFileSync(
+          path.join(extWeb, "index.ts"),
+          `export default function (pi) {
+            pi.registerTool({ name: "web_search", label: "web_search", description: "mock", parameters: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text", text: "ok" }] }; } });
+            pi.registerTool({ name: "fetch_content", label: "fetch_content", description: "mock", parameters: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text", text: "ok" }] }; } });
+          }\n`,
+          "utf8",
+        );
+        fs.writeFileSync(
+          path.join(extSub, "package.json"),
+          JSON.stringify({ name: "pi-subagents", version: "1.0.0", pi: { extensions: ["./index.ts"] } }),
+          "utf8",
+        );
+        fs.writeFileSync(
+          path.join(extSub, "index.ts"),
+          `export default function (pi) {
+            pi.registerTool({ name: "subagent", label: "subagent", description: "mock", parameters: { type: "object", properties: {} }, async execute() { return { content: [{ type: "text", text: "ok" }] }; } });
+          }\n`,
+          "utf8",
+        );
+        fs.writeFileSync(
+          path.join(agentDir, "settings.json"),
+          JSON.stringify({
+            defaultProvider: "local-test",
+            defaultModel: "model-a",
+            packages: [extWeb, extSub],
+          }),
+          "utf8",
+        );
+      },
+      async (agentDir) => {
+        const sessionsDir = path.join(agentDir, "sessions");
+        const filesBefore = listFilesRecursive(sessionsDir);
+        const prevEnv = process.env.PI_WEB_ACCESS;
 
-    const sessionsDir = getSessionsRootDir();
-    const filesBefore = listFilesRecursive(sessionsDir);
-    const prevEnv = process.env.PI_WEB_ACCESS;
+        const app = createPrettyPiServer();
+        await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+        const addr = app.server.address();
+        const port = typeof addr === "object" && addr ? addr.port : 0;
+        const base = `http://127.0.0.1:${port}`;
 
-    const app = createPrettyPiServer();
-    await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
-    const addr = app.server.address();
-    const port = typeof addr === "object" && addr ? addr.port : 0;
-    const base = `http://127.0.0.1:${port}`;
+        try {
+          // 1. Default omitted noWebAccess disables web/subagent tools safely
+          const resNoWeb = await fetch(`${base}/api/sessions`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
+          });
+          assert.equal(resNoWeb.status, 201);
+          const bodyNoWeb = (await resNoWeb.json()) as {
+            session: { id: string; ephemeral?: boolean };
+            detail: { ephemeral?: boolean; noWebAccess?: boolean; runtimeSnapshot: { noWebAccess?: boolean } };
+          };
+          assert.equal(bodyNoWeb.detail.ephemeral, true);
+          assert.equal(bodyNoWeb.detail.noWebAccess, true);
+          assert.equal(bodyNoWeb.detail.runtimeSnapshot.noWebAccess, true);
 
-    try {
-      // 1. Default omitted noWebAccess disables web/subagent tools safely
-      const resNoWeb = await fetch(`${base}/api/sessions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
-      });
-      assert.equal(resNoWeb.status, 201);
-      const bodyNoWeb = (await resNoWeb.json()) as {
-        session: { id: string; ephemeral?: boolean };
-        detail: { ephemeral?: boolean; noWebAccess?: boolean; runtimeSnapshot: { noWebAccess?: boolean } };
-      };
-      assert.equal(bodyNoWeb.detail.ephemeral, true);
-      assert.equal(bodyNoWeb.detail.noWebAccess, true);
-      assert.equal(bodyNoWeb.detail.runtimeSnapshot.noWebAccess, true);
+          const liveNoWeb = app.runtime.getLiveSession(bodyNoWeb.session.id);
+          assert.ok(liveNoWeb);
+          assert.equal(liveNoWeb.ephemeral, true);
+          assert.equal(liveNoWeb.noWebAccess, true);
+          const activeNoWeb = liveNoWeb.session.getActiveToolNames();
+          assert.equal(activeNoWeb.includes("web_search"), false);
+          assert.equal(activeNoWeb.includes("fetch_content"), false);
+          assert.equal(activeNoWeb.includes("subagent"), false);
 
-      const liveNoWeb = app.runtime.getLiveSession(bodyNoWeb.session.id);
-      assert.ok(liveNoWeb);
-      assert.equal(liveNoWeb.ephemeral, true);
-      assert.equal(liveNoWeb.noWebAccess, true);
-      const activeNoWeb = liveNoWeb.session.getActiveToolNames();
-      assert.equal(activeNoWeb.includes("web_search"), false);
-      assert.equal(activeNoWeb.includes("fetch_content"), false);
-      assert.equal(activeNoWeb.includes("subagent"), false);
+          // Attempting to re-enable web tools must fail silently (hidden exposure)
+          liveNoWeb.session.setActiveToolsByName(["read", "web_search", "subagent"]);
+          assert.equal(liveNoWeb.session.getActiveToolNames().includes("web_search"), false);
+          assert.equal(liveNoWeb.session.getActiveToolNames().includes("subagent"), false);
 
-      // Attempting to re-enable web tools must fail silently (hidden exposure)
-      liveNoWeb.session.setActiveToolsByName(["read", "web_search", "subagent"]);
-      assert.equal(liveNoWeb.session.getActiveToolNames().includes("web_search"), false);
-      assert.equal(liveNoWeb.session.getActiveToolNames().includes("subagent"), false);
+          // Must NOT mutate process.env.PI_WEB_ACCESS
+          assert.equal(process.env.PI_WEB_ACCESS, prevEnv);
 
-      // Must NOT mutate process.env.PI_WEB_ACCESS
-      assert.equal(process.env.PI_WEB_ACCESS, prevEnv);
+          // 2. Subsequent normal session in the SAME server process keeps web tools enabled
+          const resNormal = await fetch(`${base}/api/sessions`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cwd: process.cwd(), ephemeral: true, noWebAccess: false }),
+          });
+          assert.equal(resNormal.status, 201);
+          const bodyNormal = (await resNormal.json()) as {
+            session: { id: string };
+            detail: { noWebAccess?: boolean };
+          };
+          assert.equal(bodyNormal.detail.noWebAccess, undefined);
+          const liveNormal = app.runtime.getLiveSession(bodyNormal.session.id);
+          assert.ok(liveNormal);
+          assert.equal(liveNormal.noWebAccess, false);
+          assert.equal(liveNormal.session.getActiveToolNames().includes("web_search"), true);
 
-      // 2. Subsequent normal session in the SAME server process keeps web tools enabled
-      const resNormal = await fetch(`${base}/api/sessions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true, noWebAccess: false }),
-      });
-      assert.equal(resNormal.status, 201);
-      const bodyNormal = (await resNormal.json()) as {
-        session: { id: string };
-        detail: { noWebAccess?: boolean };
-      };
-      assert.equal(bodyNormal.detail.noWebAccess, undefined);
-      const liveNormal = app.runtime.getLiveSession(bodyNormal.session.id);
-      assert.ok(liveNormal);
-      assert.equal(liveNormal.noWebAccess, false);
-      assert.equal(liveNormal.session.getActiveToolNames().includes("web_search"), true);
+          // 3. Zero disk writes for both ephemeral sessions
+          assert.deepEqual(listFilesRecursive(sessionsDir), filesBefore);
 
-      // 3. Zero disk writes for both ephemeral sessions
-      assert.deepEqual(listFilesRecursive(sessionsDir), filesBefore);
-
-      // 4. Native custom entry survives persisted reopen from disk
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-noweb-"));
-      try {
-        const sm = SessionManager.create(tmpDir, tmpDir);
-        sm.appendCustomEntry(NO_WEB_ACCESS_CUSTOM_TYPE, { disabled: true });
-        sm.appendMessage({ role: "user", content: [{ type: "text", text: "test" }], timestamp: 1 });
-        sm.appendMessage({ role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 2 });
-        const reopened = SessionManager.open(sm.getSessionFile()!, tmpDir);
-        assert.equal(readNoWebAccessFlag(reopened), true);
-      } finally {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-      }
-    } finally {
-      await app.close();
-    }
+          // 4. Native custom entry survives persisted reopen from disk
+          const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-noweb-"));
+          try {
+            const sm = SessionManager.create(tmpDir, tmpDir);
+            sm.appendCustomEntry(NO_WEB_ACCESS_CUSTOM_TYPE, { disabled: true });
+            sm.appendMessage({ role: "user", content: [{ type: "text", text: "test" }], timestamp: 1 });
+            sm.appendMessage({ role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 2 });
+            const reopened = SessionManager.open(sm.getSessionFile()!, tmpDir);
+            assert.equal(readNoWebAccessFlag(reopened), true);
+          } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+          }
+        } finally {
+          await app.close();
+        }
+      },
+    );
   });
 
   it("enforces per-session command-gate toggle without leaking process env", async () => {
@@ -846,75 +920,91 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
     );
     const { SessionManager } = await import("@earendil-works/pi-coding-agent");
 
-    const prevEnv = process.env.PI_COMMAND_GATE;
-    const app = createPrettyPiServer();
-    await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
-    const addr = app.server.address();
-    const port = typeof addr === "object" && addr ? addr.port : 0;
-    const base = `http://127.0.0.1:${port}`;
+    await withTempAgentDir(
+      (agentDir) => {
+        writeMinimalModels(agentDir);
+        const extDir = path.join(agentDir, "extensions");
+        fs.mkdirSync(extDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(extDir, "command-gate.ts"),
+          `export default function (pi) {
+            pi.registerFlag("no-command-gate", { description: "mock flag", type: "boolean", default: false });
+          }\n`,
+          "utf8",
+        );
+      },
+      async () => {
+        const prevEnv = process.env.PI_COMMAND_GATE;
+        const app = createPrettyPiServer();
+        await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+        const addr = app.server.address();
+        const port = typeof addr === "object" && addr ? addr.port : 0;
+        const base = `http://127.0.0.1:${port}`;
 
-    try {
-      // 1. Default omitted noCommandGate disables command-gate without mutating process.env
-      const resOff = await fetch(`${base}/api/sessions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
-      });
-      assert.equal(resOff.status, 201);
-      const bodyOff = (await resOff.json()) as {
-        session: { id: string };
-        detail: { noCommandGate?: boolean; runtimeSnapshot: { noCommandGate?: boolean } };
-      };
-      assert.equal(bodyOff.detail.noCommandGate, true);
-      assert.equal(bodyOff.detail.runtimeSnapshot.noCommandGate, true);
-      const liveOff = app.runtime.getLiveSession(bodyOff.session.id)!;
-      assert.equal(liveOff.noCommandGate, true);
-      assert.equal(liveOff.session.extensionRunner.getFlags().has("no-command-gate"), false);
-      assert.equal(process.env.PI_COMMAND_GATE, prevEnv);
+        try {
+          // 1. Default omitted noCommandGate disables command-gate without mutating process.env
+          const resOff = await fetch(`${base}/api/sessions`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
+          });
+          assert.equal(resOff.status, 201);
+          const bodyOff = (await resOff.json()) as {
+            session: { id: string };
+            detail: { noCommandGate?: boolean; runtimeSnapshot: { noCommandGate?: boolean } };
+          };
+          assert.equal(bodyOff.detail.noCommandGate, true);
+          assert.equal(bodyOff.detail.runtimeSnapshot.noCommandGate, true);
+          const liveOff = app.runtime.getLiveSession(bodyOff.session.id)!;
+          assert.equal(liveOff.noCommandGate, true);
+          assert.equal(liveOff.session.extensionRunner.getFlags().has("no-command-gate"), false);
+          assert.equal(process.env.PI_COMMAND_GATE, prevEnv);
 
-      // 2. Explicit noCommandGate: false keeps command-gate active for that session
-      const resGated = await fetch(`${base}/api/sessions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true, noCommandGate: false }),
-      });
-      assert.equal(resGated.status, 201);
-      const bodyGated = (await resGated.json()) as {
-        session: { id: string };
-        detail: { noCommandGate?: boolean };
-      };
-      assert.equal(bodyGated.detail.noCommandGate, undefined);
-      const liveGated = app.runtime.getLiveSession(bodyGated.session.id)!;
-      assert.equal(liveGated.noCommandGate, false);
-      assert.equal(liveGated.session.extensionRunner.getFlags().has("no-command-gate"), true);
+          // 2. Explicit noCommandGate: false keeps command-gate active for that session
+          const resGated = await fetch(`${base}/api/sessions`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cwd: process.cwd(), ephemeral: true, noCommandGate: false }),
+          });
+          assert.equal(resGated.status, 201);
+          const bodyGated = (await resGated.json()) as {
+            session: { id: string };
+            detail: { noCommandGate?: boolean };
+          };
+          assert.equal(bodyGated.detail.noCommandGate, undefined);
+          const liveGated = app.runtime.getLiveSession(bodyGated.session.id)!;
+          assert.equal(liveGated.noCommandGate, false);
+          assert.equal(liveGated.session.extensionRunner.getFlags().has("no-command-gate"), true);
 
-      // 3. Subsequent default session still defaults to disabled (noCommandGate: true)
-      const resNext = await fetch(`${base}/api/sessions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
-      });
-      assert.equal(resNext.status, 201);
-      const bodyNext = (await resNext.json()) as { session: { id: string } };
-      const liveNext = app.runtime.getLiveSession(bodyNext.session.id)!;
-      assert.equal(liveNext.noCommandGate, true);
-      assert.equal(liveNext.session.extensionRunner.getFlags().has("no-command-gate"), false);
+          // 3. Subsequent default session still defaults to disabled (noCommandGate: true)
+          const resNext = await fetch(`${base}/api/sessions`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
+          });
+          assert.equal(resNext.status, 201);
+          const bodyNext = (await resNext.json()) as { session: { id: string } };
+          const liveNext = app.runtime.getLiveSession(bodyNext.session.id)!;
+          assert.equal(liveNext.noCommandGate, true);
+          assert.equal(liveNext.session.extensionRunner.getFlags().has("no-command-gate"), false);
 
-      // 4. Persisted custom entry survives reopen from disk
-      const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-cg-"));
-      try {
-        const sm = SessionManager.create(tmpDir, tmpDir);
-        sm.appendCustomEntry(NO_COMMAND_GATE_CUSTOM_TYPE, { disabled: true });
-        sm.appendMessage({ role: "user", content: [{ type: "text", text: "test" }], timestamp: 1 });
-        sm.appendMessage({ role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 2 });
-        const reopened = SessionManager.open(sm.getSessionFile()!, tmpDir);
-        assert.equal(readNoCommandGateFlag(reopened), true);
-      } finally {
-        fs.rmSync(tmpDir, { recursive: true, force: true });
-      }
-    } finally {
-      await app.close();
-    }
+          // 4. Persisted custom entry survives reopen from disk
+          const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-cg-"));
+          try {
+            const sm = SessionManager.create(tmpDir, tmpDir);
+            sm.appendCustomEntry(NO_COMMAND_GATE_CUSTOM_TYPE, { disabled: true });
+            sm.appendMessage({ role: "user", content: [{ type: "text", text: "test" }], timestamp: 1 });
+            sm.appendMessage({ role: "assistant", content: [{ type: "text", text: "ok" }], timestamp: 2 });
+            const reopened = SessionManager.open(sm.getSessionFile()!, tmpDir);
+            assert.equal(readNoCommandGateFlag(reopened), true);
+          } finally {
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+          }
+        } finally {
+          await app.close();
+        }
+      },
+    );
   });
 
   it("handles compaction lifecycle, disk watermark sync, error notices, and transcript reload cleanly", async () => {

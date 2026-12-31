@@ -8,7 +8,7 @@ import type {
   ThinkingLevel,
 } from "../shared/contracts.js";
 import { THINKING_LEVELS } from "../shared/contracts.js";
-import { detectHarnessCapabilities } from "./harness-capabilities.js";
+import { detectHarnessCapabilities, readPiSettingsSafe } from "./harness-capabilities.js";
 import { isLoopbackUrl, listTrustedProjects } from "./security.js";
 
 interface RawModelsFile {
@@ -52,7 +52,7 @@ function parseThinkingLevel(value: unknown): ThinkingLevel | undefined {
 }
 
 export function readPiSettings(agentDir = getAgentDir()): RawPiSettings {
-  return readJsonSafe<RawPiSettings>(path.join(agentDir, "settings.json")) ?? {};
+  return readPiSettingsSafe(agentDir) as RawPiSettings;
 }
 
 /**
@@ -172,8 +172,24 @@ export function getIntegrationsOverview(agentDir = getAgentDir()): IntegrationsO
   const skillsDir = path.join(agentDir, "skills");
   const skills: Array<{ name: string; path: string }> = [];
   if (fs.existsSync(skillsDir)) {
-    const walkSkills = (dir: string, prefix = "") => {
-      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const visitedDirs = new Set<string>();
+    const walkSkills = (dir: string, prefix = "", depth = 0) => {
+      if (depth > 8) return;
+      let realDir: string;
+      try {
+        realDir = fs.realpathSync(dir);
+      } catch {
+        return;
+      }
+      if (visitedDirs.has(realDir)) return;
+      visitedDirs.add(realDir);
+      let entries: fs.Dirent[];
+      try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
         if (entry.name.startsWith(".") || entry.name === "node_modules") continue;
         const full = path.join(dir, entry.name);
         if (entry.isDirectory()) {
@@ -184,7 +200,7 @@ export function getIntegrationsOverview(agentDir = getAgentDir()): IntegrationsO
               path: skillMd,
             });
           } else {
-            walkSkills(full, prefix ? `${prefix}/${entry.name}` : entry.name);
+            walkSkills(full, prefix ? `${prefix}/${entry.name}` : entry.name, depth + 1);
           }
         }
       }

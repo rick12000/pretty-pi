@@ -83,13 +83,13 @@ hljs.registerLanguage("yml", yaml);
  * outside fenced code blocks and inline code spans so KaTeX renders both forms cleanly.
  */
 function normalizeMathDelimiters(md: string): string {
-  const parts = md.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
+  const parts = md.split(/(```[\s\S]*?```|````[\s\S]*?````|~~~[\s\S]*?~~~|`[^`\n]+`)/g);
   return parts
     .map((part, i) => {
       if (i % 2 === 1) return part;
       return part
         .replace(/\\\[([\s\S]*?)\\\]/g, (_m, inner: string) => `\n$$\n${inner.trim()}\n$$\n`)
-        .replace(/\\\(([^)\n]+?)\\\)/g, (_m, inner: string) => `$${inner}$`);
+        .replace(/\\\(([^\n]+?)\\\)/g, (_m, inner: string) => `$${inner}$`);
     })
     .join("");
 }
@@ -112,10 +112,13 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
   }, [code, language]);
 
   const handleCopy = () => {
-    void navigator.clipboard.writeText(code).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1600);
-    });
+    void navigator.clipboard
+      .writeText(code)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1600);
+      })
+      .catch(() => {});
   };
 
   return (

@@ -91,11 +91,16 @@ async function readJsonBody<T>(req: IncomingMessage): Promise<T> {
   }
   const raw = Buffer.concat(chunks).toString("utf8").trim();
   if (!raw) return {} as T;
+  let parsed: unknown;
   try {
-    return JSON.parse(raw) as T;
+    parsed = JSON.parse(raw);
   } catch {
     throw new RuntimeError("Invalid JSON request body", 400);
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new RuntimeError("Request body must be a JSON object", 400);
+  }
+  return parsed as T;
 }
 
 function initSse(res: ServerResponse): {
@@ -187,12 +192,35 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
       }
     }
 
-    const transcript = buildSessionTranscript(
-      manager,
-      requestedLeafId,
-      live?.getRoundDurationsMap(),
-    );
-    const todos = parseTodoStateFromBranch(manager, requestedLeafId);
+    const liveSnapshot = live && !staleOnDisk ? live.getSnapshot() : null;
+    let transcriptMessages = liveSnapshot?.messages ?? [];
+    let transcriptLeafId = liveSnapshot?.leafId ?? null;
+    let transcriptModel = liveSnapshot?.model ?? null;
+    let transcriptThinking = liveSnapshot?.thinkingLevel ?? "low";
+    let todos = liveSnapshot?.todos ?? null;
+
+    if (!liveSnapshot) {
+      const transcript = buildSessionTranscript(
+        manager,
+        requestedLeafId,
+        live?.getRoundDurationsMap(),
+      );
+      transcriptMessages = transcript.messages;
+      transcriptLeafId = transcript.leafId;
+      transcriptModel = transcript.model;
+      transcriptThinking = transcript.thinkingLevel;
+      todos = parseTodoStateFromBranch(manager, requestedLeafId);
+    } else if (requestedLeafId && requestedLeafId !== liveSnapshot.leafId) {
+      const transcript = buildSessionTranscript(
+        manager,
+        requestedLeafId,
+        live?.getRoundDurationsMap(),
+      );
+      transcriptMessages = transcript.messages;
+      transcriptLeafId = transcript.leafId;
+      todos = parseTodoStateFromBranch(manager, requestedLeafId);
+    }
+
     const liveStatus = runtime.getRuntimeStatus(sessionId);
     const isEphemeral = Boolean(live?.ephemeral);
     const noWebAccess = live && !staleOnDisk ? live.noWebAccess : readNoWebAccessFlag(manager);
@@ -210,7 +238,7 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
       title: isEphemeral ? "Anonymous Chat" : manager.getSessionName() || "New conversation",
       created: header?.timestamp ?? new Date().toISOString(),
       modified: new Date().toISOString(),
-      messageCount: transcript.messages.length,
+      messageCount: transcriptMessages.length,
       firstMessage: "(no messages)",
       archived: false,
       ...(isEphemeral ? { ephemeral: true } : {}),
@@ -218,41 +246,39 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
     };
 
     const snapshot =
-      live && !staleOnDisk
-        ? live.getSnapshot()
-        : {
-            sessionId,
-            ...(noWebAccess ? { noWebAccess: true } : {}),
-            ...(noCommandGate ? { noCommandGate: true } : {}),
-            runtime: getIdleRuntime(),
-            streamingMessage: null,
-            activeTools: [],
-            queuedPrompts: [],
-            pendingUiRequest: null,
-            extensionWidgets: [],
-            extensionHeader: null,
-            todos,
-            notices: [],
-            model: transcript.model,
-            thinkingLevel: transcript.thinkingLevel,
-            contextUsage: null,
-          };
+      liveSnapshot ?? {
+        sessionId,
+        ...(noWebAccess ? { noWebAccess: true } : {}),
+        ...(noCommandGate ? { noCommandGate: true } : {}),
+        runtime: getIdleRuntime(),
+        streamingMessage: null,
+        activeTools: [],
+        queuedPrompts: [],
+        pendingUiRequest: null,
+        extensionWidgets: [],
+        extensionHeader: null,
+        todos,
+        notices: [],
+        model: transcriptModel,
+        thinkingLevel: transcriptThinking,
+        contextUsage: null,
+      };
 
     const defModel = getDefaultLocalModel();
     const effectiveModel =
       (live && !staleOnDisk ? live.getModel() : null) ??
-      transcript.model ??
+      transcriptModel ??
       (defModel ? { provider: defModel.provider, id: defModel.id } : null);
     const effectiveThinking =
-      (live && !staleOnDisk ? live.getThinkingLevel() : null) ?? transcript.thinkingLevel;
+      (live && !staleOnDisk ? live.getThinkingLevel() : null) ?? transcriptThinking;
 
     return {
       session: fallbackSummary,
       ...(isEphemeral ? { ephemeral: true } : {}),
       ...(noWebAccess ? { noWebAccess: true } : {}),
       ...(noCommandGate ? { noCommandGate: true } : {}),
-      messages: transcript.messages,
-      leafId: transcript.leafId,
+      messages: transcriptMessages,
+      leafId: transcriptLeafId,
       model: effectiveModel,
       thinkingLevel: effectiveThinking,
       contextUsage: snapshot.contextUsage,
@@ -360,6 +386,9 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
     }
     if (method === "POST" && pathname === "/api/sessions") {
       const body = await readJsonBody<CreateSessionPayload>(req);
+      if (body.cwd !== undefined && typeof body.cwd !== "string") {
+        throw new RuntimeError("cwd must be a string", 400);
+      }
       const cwd = body.cwd?.trim() || getAppSettings().defaultCwd;
       const live = await runtime.createNewSession({
         cwd,
@@ -390,7 +419,10 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
           throw new RuntimeError("Anonymous sessions cannot be renamed or archived.", 409, "ephemeral_session");
         }
         const body = await readJsonBody<{ name?: string; archived?: boolean }>(req);
-        if (typeof body.name === "string") {
+        if (body.name !== undefined) {
+          if (typeof body.name !== "string" || !body.name.trim()) {
+            throw new RuntimeError("Session name must be a non-empty string", 400);
+          }
           if (live) {
             live.rename(body.name);
           } else {
@@ -457,7 +489,19 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
     params = matchPath(pathname, "/api/sessions/:id/messages");
     if (params && method === "POST") {
       const body = await readJsonBody<SendMessagePayload>(req);
+      if (body.message !== undefined && typeof body.message !== "string") {
+        throw new RuntimeError("message must be a string", 400);
+      }
+      if (body.behavior !== undefined && body.behavior !== "queue" && body.behavior !== "steer") {
+        throw new RuntimeError("behavior must be 'queue' or 'steer'", 400);
+      }
+      if (body.images !== undefined && !Array.isArray(body.images)) {
+        throw new RuntimeError("images must be an array", 400);
+      }
       if (Array.isArray(body.images)) {
+        if (body.images.length > 16) {
+          throw new RuntimeError("Too many image attachments (max 16).", 400);
+        }
         for (const img of body.images) {
           if (!img || !isSafeRasterImageMimeType(img.mimeType) || typeof img.data !== "string") {
             throw new RuntimeError(
@@ -628,6 +672,9 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
     params = matchPath(pathname, "/api/sessions/:id/ui/response");
     if (params && method === "POST") {
       const body = await readJsonBody<ExtensionUiResponse>(req);
+      if (typeof body.id !== "string" || !body.id) {
+        throw new RuntimeError("id is required", 400);
+      }
       const live = runtime.getLiveSession(params.id);
       const ok = live ? live.answerExtensionUi(body) : false;
       sendJson(res, 200, { ok });
@@ -670,12 +717,33 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
       return;
     }
 
-    const safeRel = pathname === "/" ? "index.html" : pathname.replace(/^\/+/, "");
+    let decodedPath: string;
+    try {
+      decodedPath = decodeURIComponent(pathname);
+    } catch {
+      applySecurityHeaders(res, false);
+      res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Bad Request");
+      return;
+    }
+    const safeRel = decodedPath === "/" ? "index.html" : decodedPath.replace(/^\/+/, "");
     const candidate = path.resolve(staticDir, safeRel);
-    const filePath =
-      isExistingPathWithinRoots(candidate, [staticDir]) && fs.statSync(candidate).isFile()
-        ? candidate
-        : path.join(staticDir, "index.html");
+    const hasExistingAsset = isExistingPathWithinRoots(candidate, [staticDir]);
+    let isCandidateFile = false;
+    if (hasExistingAsset) {
+      try {
+        isCandidateFile = fs.statSync(candidate).isFile();
+      } catch {
+        isCandidateFile = false;
+      }
+    }
+    if (!isCandidateFile && path.extname(safeRel)) {
+      applySecurityHeaders(res, false);
+      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+      res.end("Not Found");
+      return;
+    }
+    const filePath = isCandidateFile ? candidate : path.join(staticDir, "index.html");
 
     if (!fs.existsSync(filePath)) {
       res.writeHead(404);

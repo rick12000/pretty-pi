@@ -412,57 +412,59 @@ export class ExtensionUiHost {
             ? Math.max(40, Math.min(MAX_COLUMNS, Math.round(rawOverlay.width)))
             : DEFAULT_COLUMNS;
 
-        return new Promise<T>(async (resolve) => {
-          let active: ActiveCustomUi | null = null;
-          const done = (result: T) => this.closeCustom(id, result);
-          const tui = createHeadlessTui(
-            () => {
-              if (active && !active.settled) this.emitCustomRender(active);
-            },
-            () => active?.columns ?? requestedWidth,
-            () => active?.rows ?? DEFAULT_ROWS,
-          );
-          try {
-            const component = await factory(tui, this.theme, KEYBINDINGS, done);
-            if (!component || typeof component.render !== "function") {
-              resolve(undefined as T);
-              return;
-            }
-            active = {
-              id,
-              component,
-              columns: requestedWidth,
-              rows: DEFAULT_ROWS,
-              fullscreen,
-              resolve: resolve as (v: unknown) => void,
-              settled: false,
-            };
-            this.activeCustoms.set(id, active);
-            options?.onHandle?.({
-              hide: () => this.closeCustom(id, undefined),
-              setHidden: (hidden: boolean) => {
-                if (hidden) this.closeCustom(id, undefined);
-              },
-              isHidden: () => active?.settled ?? true,
-              focus: () => {},
-              unfocus: () => {},
-              isFocused: () => !active?.settled,
-              getBounds: () => ({
-                row: 0,
-                col: 0,
-                width: active?.columns ?? requestedWidth,
-                height: active?.rows ?? DEFAULT_ROWS,
-              }),
-            });
-            this.emitCustomRender(active);
-          } catch (err) {
-            this.pushNotice(
-              `Extension custom UI error: ${err instanceof Error ? err.message : String(err)}`,
-              "error",
-            );
-            resolve(undefined as T);
-          }
+        let active: ActiveCustomUi | null = null;
+        let resolveResult!: (value: T) => void;
+        const resultPromise = new Promise<T>((resolve) => {
+          resolveResult = resolve;
         });
+        const done = (result: T) => this.closeCustom(id, result);
+        const tui = createHeadlessTui(
+          () => {
+            if (active && !active.settled) this.emitCustomRender(active);
+          },
+          () => active?.columns ?? requestedWidth,
+          () => active?.rows ?? DEFAULT_ROWS,
+        );
+        try {
+          const component = await factory(tui, this.theme, KEYBINDINGS, done);
+          if (!component || typeof component.render !== "function" || !this.cb.isAlive() || this.disposed) {
+            return undefined as T;
+          }
+          active = {
+            id,
+            component,
+            columns: requestedWidth,
+            rows: DEFAULT_ROWS,
+            fullscreen,
+            resolve: resolveResult as (v: unknown) => void,
+            settled: false,
+          };
+          this.activeCustoms.set(id, active);
+          options?.onHandle?.({
+            hide: () => this.closeCustom(id, undefined),
+            setHidden: (hidden: boolean) => {
+              if (hidden) this.closeCustom(id, undefined);
+            },
+            isHidden: () => active?.settled ?? true,
+            focus: () => {},
+            unfocus: () => {},
+            isFocused: () => !active?.settled,
+            getBounds: () => ({
+              row: 0,
+              col: 0,
+              width: active?.columns ?? requestedWidth,
+              height: active?.rows ?? DEFAULT_ROWS,
+            }),
+          });
+          this.emitCustomRender(active);
+        } catch (err) {
+          this.pushNotice(
+            `Extension custom UI error: ${err instanceof Error ? err.message : String(err)}`,
+            "error",
+          );
+          return undefined as T;
+        }
+        return resultPromise;
       },
       pasteToEditor: (text) => {
         this.editorText += text;

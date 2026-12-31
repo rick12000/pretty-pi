@@ -203,6 +203,7 @@ export interface ActiveSessionState {
   loading: boolean;
   error: string | null;
   reloadTranscript: (leafId?: string | null) => Promise<void>;
+  clearError: () => void;
   applyModelState: (next: {
     model?: { provider: string; id: string } | null;
     thinkingLevel?: ThinkingLevel;
@@ -274,6 +275,8 @@ export function useSessionSync(
 
   const onReplacedRef = useRef(onSessionReplaced);
   onReplacedRef.current = onSessionReplaced;
+  const activeSessionIdRef = useRef<string | null>(sessionId);
+  activeSessionIdRef.current = sessionId;
 
   const applyDetail = useCallback((res: SessionDetailResponse) => {
     setDetail(res);
@@ -301,9 +304,11 @@ export function useSessionSync(
   const reloadTranscript = useCallback(
     async (requestedLeaf?: string | null) => {
       if (!sessionId) return;
+      const requestSessionId = sessionId;
       try {
-        const res = await api.getSession(sessionId, requestedLeaf);
-        cacheSessionDetail(sessionId, res);
+        const res = await api.getSession(requestSessionId, requestedLeaf);
+        if (activeSessionIdRef.current !== requestSessionId) return;
+        cacheSessionDetail(requestSessionId, res);
         setDetail(res);
         setEphemeral(Boolean(res.ephemeral || res.session.ephemeral));
         setNoWebAccess(Boolean(res.noWebAccess || res.runtimeSnapshot.noWebAccess));
@@ -316,11 +321,14 @@ export function useSessionSync(
         if (res.contextUsage) setContextUsage(res.contextUsage);
         if (res.todos !== undefined) setTodos(res.todos);
       } catch (err) {
+        if (activeSessionIdRef.current !== requestSessionId) return;
         setError(err instanceof Error ? err.message : String(err));
       }
     },
     [sessionId],
   );
+
+  const clearError = useCallback(() => setError(null), []);
 
   const applyModelState = useCallback(
     (next: { model?: { provider: string; id: string } | null; thinkingLevel?: ThinkingLevel }) => {
@@ -501,6 +509,9 @@ export function useSessionSync(
                 model: s.model ?? prev.model,
                 thinkingLevel: s.thinkingLevel,
                 contextUsage: s.contextUsage,
+                ...(s.todos !== undefined ? { todos: s.todos } : {}),
+                ...(s.noWebAccess !== undefined ? { noWebAccess: s.noWebAccess } : {}),
+                ...(s.noCommandGate !== undefined ? { noCommandGate: s.noCommandGate } : {}),
                 runtimeSnapshot: s,
               }));
             }
@@ -663,6 +674,7 @@ export function useSessionSync(
     loading,
     error,
     reloadTranscript,
+    clearError,
     applyModelState,
     dismissNotice,
     addOptimisticUserMessage,

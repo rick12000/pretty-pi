@@ -1,12 +1,17 @@
 import { spawn } from "node:child_process";
+import path from "node:path";
+
+const rootDir = path.resolve(import.meta.dirname, "..");
+const tsxCli = path.join(rootDir, "node_modules", "tsx", "dist", "cli.mjs");
+const viteCli = path.join(rootDir, "node_modules", "vite", "bin", "vite.js");
 
 const children = [];
 
-function start(name, command, args) {
-  const child = spawn(command, args, {
+function start(name, args) {
+  const child = spawn(process.execPath, args, {
+    cwd: rootDir,
     stdio: "inherit",
-    shell: process.platform === "win32",
-    env: { ...process.env },
+    env: { ...process.env, PRETTY_PI_DEV: "1" },
   });
   children.push(child);
   child.on("exit", (code) => {
@@ -35,5 +40,5 @@ function shutdown(code = 0) {
 process.on("SIGINT", () => shutdown(0));
 process.on("SIGTERM", () => shutdown(0));
 
-start("server", "npx", ["tsx", "watch", "server/index.ts"]);
-start("client", "npx", ["vite", "--host", "127.0.0.1", "--port", "5173"]);
+start("server", [tsxCli, "watch", "server/index.ts"]);
+start("client", [viteCli, "--host", "127.0.0.1", "--port", "5173"]);

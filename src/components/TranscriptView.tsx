@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { ActiveToolExecution, DisplayMessage } from "@shared/contracts";
+import { extractTextFromRawContent, isSafeRasterImageMimeType } from "@shared/contracts";
 import logoIcon from "../assets/logo-icon.png";
 import logoIconDark from "../assets/logo-icon-dark.png";
 import { AnsiView } from "./AnsiView";
@@ -106,23 +107,18 @@ const ThinkingBlock = memo(function ThinkingBlock({
   );
 });
 
-const SAFE_IMAGE_MIME = /^image\/(png|jpeg|jpg|webp|gif)$/i;
-
 function safeDataImageUrl(img: { url?: string; data?: string; mimeType: string }): string {
   if (img.url && /^\/|^blob:|^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(img.url)) {
     return img.url;
   }
-  if (img.data && SAFE_IMAGE_MIME.test(img.mimeType)) {
+  if (img.data && isSafeRasterImageMimeType(img.mimeType)) {
     return `data:${img.mimeType};base64,${img.data}`;
   }
   return "";
 }
 
 function extractPlainText(msg: DisplayMessage): string {
-  return msg.content
-    .filter((b): b is { type: "text"; text: string } => b.type === "text")
-    .map((b) => b.text)
-    .join("\n\n");
+  return extractTextFromRawContent(msg.content);
 }
 
 function CopyIconButton({ text, label = "Copy" }: { text: string; label?: string }) {
@@ -132,10 +128,13 @@ function CopyIconButton({ text, label = "Copy" }: { text: string; label?: string
       type="button"
       aria-label={label}
       onClick={() => {
-        void navigator.clipboard.writeText(text).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1500);
-        });
+        void navigator.clipboard
+          .writeText(text)
+          .then(() => {
+            setCopied(true);
+            setTimeout(() => setCopied(false), 1500);
+          })
+          .catch(() => {});
       }}
       className="p-1 rounded-md text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors"
     >
@@ -335,7 +334,7 @@ const AssistantMessageRow = memo(function AssistantMessageRow({
           if (block.type === "toolCall") {
             return (
               <ToolCallCard
-                key={block.toolCallId || `tc-${idx}`}
+                key={`tc-${idx}`}
                 toolCallId={block.toolCallId}
                 toolName={block.toolName}
                 input={block.input}
@@ -426,6 +425,15 @@ export const TranscriptView = memo(function TranscriptView({
   const [lightboxSrc, setLightboxSrc] = useState<string | null>(null);
   const [isAtBottom, setIsAtBottom] = useState(true);
   const stickToBottomRef = useRef(true);
+
+  useEffect(() => {
+    if (!lightboxSrc) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxSrc(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightboxSrc]);
 
   const registerTurnEl = useCallback(
     (id: string, el: HTMLDivElement | null) => {
@@ -519,6 +527,16 @@ export const TranscriptView = memo(function TranscriptView({
   }, [messages, streamingMessage]);
 
   const streamingId = streamingMessage?.id ?? null;
+
+  const renderedToolCallIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const m of renderedMessages) {
+      for (const b of m.content) {
+        if (b.type === "toolCall" && b.toolCallId) ids.add(b.toolCallId);
+      }
+    }
+    return ids;
+  }, [renderedMessages]);
 
   // Identify the final settled assistant message of each finished conversation round
   // so Copy + Fork render once at the bottom of every finished round (and at the bottom
@@ -746,14 +764,7 @@ export const TranscriptView = memo(function TranscriptView({
 
               {/* Orphaned running tools (if emitted before assistant block finishes) */}
               {activeTools
-                .filter(
-                  (t) =>
-                    !renderedMessages.some((m) =>
-                      m.content.some(
-                        (b) => b.type === "toolCall" && b.toolCallId === t.toolCallId,
-                      ),
-                    ),
-                )
+                .filter((t) => !renderedToolCallIds.has(t.toolCallId))
                 .map((tool) => (
                   <div key={tool.toolCallId}>
                     <ToolCallCard

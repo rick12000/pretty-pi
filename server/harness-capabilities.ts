@@ -25,12 +25,14 @@ interface PartialPiSettings {
   compactionModel?: unknown;
 }
 
-function readPiSettingsSafe(agentDir: string): PartialPiSettings {
+export function readPiSettingsSafe(agentDir = getAgentDir()): PartialPiSettings & Record<string, unknown> {
   const filePath = path.join(agentDir, "settings.json");
   if (!fs.existsSync(filePath)) return {};
   try {
     const parsed = JSON.parse(fs.readFileSync(filePath, "utf8")) as unknown;
-    return parsed && typeof parsed === "object" ? (parsed as PartialPiSettings) : {};
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as PartialPiSettings & Record<string, unknown>)
+      : {};
   } catch {
     return {};
   }

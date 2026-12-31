@@ -32,5 +32,15 @@ export default defineConfig({
     emptyOutDir: true,
     sourcemap: false,
     target: "es2022",
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          react: ["react", "react-dom"],
+          markdown: ["react-markdown", "remark-gfm", "remark-math", "rehype-katex"],
+          highlight: ["highlight.js/lib/core"],
+          katex: ["katex"],
+        },
+      },
+    },
   },
 });

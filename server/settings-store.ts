@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -60,15 +61,25 @@ function sanitizeSettings(raw: unknown): AppSettings {
   };
 }
 
+const uiStateCache = new Map<string, { mtimeMs: number; size: number; state: PersistedUiState }>();
+
 function readUiState(agentDir = getAgentDir()): PersistedUiState {
   const file = stateFilePath(agentDir);
-  if (!fs.existsSync(file)) {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(file);
+  } catch {
+    uiStateCache.delete(file);
     return {
       settings: { ...DEFAULT_SETTINGS, defaultCwd: os.homedir() },
       archivedSessionIds: [],
       recentWorkspaces: [],
       roundDurations: {},
     };
+  }
+  const cached = uiStateCache.get(file);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return cached.state;
   }
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<PersistedUiState>;
@@ -81,7 +92,7 @@ function readUiState(agentDir = getAgentDir()): PersistedUiState {
         }
       }
     }
-    return {
+    const state: PersistedUiState = {
       settings: sanitizeSettings(parsed.settings),
       archivedSessionIds: Array.isArray(parsed.archivedSessionIds)
         ? parsed.archivedSessionIds.filter((id): id is string => typeof id === "string")
@@ -91,6 +102,8 @@ function readUiState(agentDir = getAgentDir()): PersistedUiState {
         : [],
       roundDurations,
     };
+    uiStateCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, state });
+    return state;
   } catch {
     return {
       settings: { ...DEFAULT_SETTINGS, defaultCwd: os.homedir() },
@@ -104,17 +117,32 @@ function readUiState(agentDir = getAgentDir()): PersistedUiState {
 function writeUiState(state: PersistedUiState, agentDir = getAgentDir()): void {
   const file = stateFilePath(agentDir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.${Date.now()}.tmp`;
+  const tmp = `${file}.${process.pid}.${randomUUID()}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(state, null, 2), { encoding: "utf8", mode: 0o600 });
-  try {
-    fs.renameSync(tmp, file);
-  } catch {
+  let renamed = false;
+  let lastErr: unknown;
+  for (let attempt = 0; attempt < 3; attempt++) {
     try {
-      if (fs.existsSync(file)) fs.unlinkSync(file);
-    } catch {
-      // ignore
+      fs.renameSync(tmp, file);
+      renamed = true;
+      break;
+    } catch (err) {
+      lastErr = err;
     }
-    fs.renameSync(tmp, file);
+  }
+  if (!renamed) {
+    try {
+      if (fs.existsSync(tmp)) fs.unlinkSync(tmp);
+    } catch {
+      // ignore cleanup error
+    }
+    throw lastErr;
+  }
+  try {
+    const stat = fs.statSync(file);
+    uiStateCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, state });
+  } catch {
+    uiStateCache.delete(file);
   }
 }
 

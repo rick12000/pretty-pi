@@ -7,6 +7,7 @@ import {
   ProjectTrustStore,
 } from "@earendil-works/pi-coding-agent";
 import type { ProjectTrustInfo } from "../shared/contracts.js";
+export { isSafeRasterImageMimeType, SAFE_RASTER_IMAGE_MIMES } from "../shared/contracts.js";
 
 export const LOOPBACK_HOST = "127.0.0.1";
 
@@ -57,18 +58,6 @@ const SIMPLE_FORM_CONTENT_TYPES = [
   "text/plain",
 ];
 
-const SAFE_RASTER_IMAGE_MIMES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/jpg",
-  "image/webp",
-  "image/gif",
-]);
-
-export function isSafeRasterImageMimeType(mimeType: unknown): boolean {
-  return typeof mimeType === "string" && SAFE_RASTER_IMAGE_MIMES.has(mimeType.toLowerCase());
-}
-
 /**
  * Validates that every request targets localhost (blocks DNS rebinding) and that
  * browser API requests come strictly from the same localhost origin.
@@ -103,12 +92,16 @@ export function isLocalRequestAllowed(req: IncomingMessage, isApi: boolean): boo
     const expectedOrigin = canonicalOrigin(`http://${host}`);
     const actualOrigin = canonicalOrigin(origin);
     if (!expectedOrigin || !actualOrigin) return false;
-    // Allow Vite dev proxy origin (127.0.0.1:5173 or localhost:5173) only in dev mode
+    // Allow exact Vite dev server origins only when explicitly running scripts/dev.mjs
     if (actualOrigin !== expectedOrigin) {
-      if (process.env.NODE_ENV !== "production") {
+      if (process.env.PRETTY_PI_DEV === "1") {
         try {
           const parsed = new URL(actualOrigin);
-          if (isLoopbackHostname(parsed.hostname) && (parsed.port === "5173" || parsed.port === new URL(expectedOrigin).port)) {
+          if (
+            parsed.protocol === "http:" &&
+            (parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") &&
+            parsed.port === "5173"
+          ) {
             return true;
           }
         } catch {
