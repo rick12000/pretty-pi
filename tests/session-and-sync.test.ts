@@ -916,4 +916,124 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
       await app.close();
     }
   });
+
+  it("handles compaction lifecycle, disk watermark sync, error notices, and transcript reload cleanly", async () => {
+    const { LiveSession } = await import("../server/session-runtime.ts");
+    const { buildSessionTranscript } = await import("../server/session-store.ts");
+    const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-compact-"));
+    try {
+      const sm = SessionManager.create(tmpDir, tmpDir);
+      sm.appendMessage({ role: "user", content: [{ type: "text", text: "Hello" }], timestamp: 1 });
+      sm.appendMessage({
+        role: "assistant",
+        content: [{ type: "text", text: "Hi there" }],
+        api: "openai-completions",
+        provider: "local-qwen",
+        model: "gotenks-large",
+        usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 120, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+        stopReason: "stop",
+        timestamp: 2,
+      });
+      const sessionFile = sm.getSessionFile()!;
+      const sessionId = sm.getSessionId();
+
+      type Listener = (ev: Record<string, unknown>) => void;
+      let sdkListener: Listener | null = null;
+      const fakeSession = {
+        sessionId,
+        sessionFile,
+        isStreaming: false,
+        isCompacting: false,
+        isRetrying: false,
+        isBashRunning: false,
+        model: { provider: "local-qwen", id: "gotenks-large" },
+        thinkingLevel: "low",
+        sessionManager: sm,
+        agent: { abort: () => {} },
+        extensionRunner: { getRegisteredCommands: () => [], getCommand: () => undefined },
+        resourceLoader: { getPrompts: () => ({ prompts: [] }), getSkills: () => ({ skills: [] }) },
+        getContextUsage: () => null,
+        subscribe: (fn: Listener) => {
+          sdkListener = fn;
+          return () => {
+            sdkListener = null;
+          };
+        },
+        bindExtensions: async () => {},
+        compact: async () => {
+          fakeSession.isCompacting = true;
+          sdkListener?.({ type: "compaction_start", reason: "manual" });
+          sm.appendCompaction("Compacted summary text", sm.getLeafId()!, 120);
+          fakeSession.isCompacting = false;
+          sdkListener?.({
+            type: "compaction_end",
+            reason: "manual",
+            result: {
+              summary: "Compacted summary text",
+              firstKeptEntryId: sm.getLeafId()!,
+              tokensBefore: 120,
+              estimatedTokensAfter: 30,
+            },
+            aborted: false,
+            willRetry: false,
+          });
+        },
+        abort: async () => {},
+        abortCompaction: () => {},
+        dispose: async () => {},
+      };
+
+      const emitted: Array<{ type: string; [key: string]: unknown }> = [];
+      const live = new LiveSession(fakeSession as never, {
+        onRuntimeChange: () => {},
+        onSessionsChanged: () => {},
+        onDisposeSelf: () => {},
+        onExternalDiskChange: () => {},
+        onNewSessionFromExtension: async () => null,
+      });
+      live.subscribe((ev) => emitted.push(ev as unknown as { type: string; [key: string]: unknown }));
+
+      // 1. Manual compaction succeeds, clears startedAt, keeps disk watermark synced, emits transcript_reload
+      await live.runCompaction();
+      const statusAfter = live.getRuntimeStatus();
+      assert.equal(statusAfter.state, "idle");
+      assert.equal(statusAfter.startedAt, null);
+      assert.equal(live.hasExternalDiskChange(), false);
+      assert.ok(emitted.some((e) => e.type === "transcript_reload" && e.reason === "compaction"));
+
+      const transcript = buildSessionTranscript(sm);
+      assert.ok(transcript.messages.some((m) => m.role === "compactionSummary" && m.tokensBefore === 120));
+
+      // 2. Auto-compaction failure surfaces errorMessage as a warning notice without hanging
+      sdkListener?.({ type: "compaction_start", reason: "threshold" });
+      assert.equal(live.hasExternalDiskChange(), false);
+      sdkListener?.({
+        type: "compaction_end",
+        reason: "threshold",
+        result: undefined,
+        aborted: false,
+        willRetry: false,
+        errorMessage: "Auto-compaction failed: model timeout",
+      });
+      assert.equal(live.getRuntimeStatus().state, "idle");
+      assert.equal(live.getRuntimeStatus().startedAt, null);
+      assert.ok(
+        live.ui.getNotices().some((n) => n.level === "warning" && n.message.includes("model timeout")),
+      );
+
+      // 3. Cannot compact while running (returns 409 cleanly via RuntimeError)
+      fakeSession.isCompacting = true;
+      await assert.rejects(
+        () => live.runCompaction(),
+        (err: unknown) => err instanceof Error && /Cannot compact while agent is running/.test(err.message),
+      );
+      fakeSession.isCompacting = false;
+
+      await live.dispose();
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

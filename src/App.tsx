@@ -742,6 +742,7 @@ export function App() {
             streamingMessage={sessionState.streamingMessage}
             activeTools={sessionState.activeTools}
             isRunning={isRunning}
+            isCompacting={sessionState.runtime.state === "compacting"}
             loading={sessionState.loading}
             extensionHeader={sessionState.extensionHeader}
             scrollContainerRef={scrollContainerRef}

@@ -35,6 +35,7 @@ interface Props {
   streamingMessage: DisplayMessage | null;
   activeTools: ActiveToolExecution[];
   isRunning: boolean;
+  isCompacting?: boolean;
   loading?: boolean;
   extensionHeader: string[] | null;
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
@@ -412,6 +413,7 @@ export const TranscriptView = memo(function TranscriptView({
   streamingMessage,
   activeTools,
   isRunning,
+  isCompacting = false,
   loading = false,
   extensionHeader,
   scrollContainerRef,
@@ -678,7 +680,7 @@ export const TranscriptView = memo(function TranscriptView({
                       <div className="flex items-center gap-2 text-[var(--text-secondary)] font-medium mb-1">
                         <Layers className="w-3.5 h-3.5 text-[var(--accent)]" />
                         <span>Context compacted</span>
-                        {msg.tokensBefore && (
+                        {typeof msg.tokensBefore === "number" && msg.tokensBefore > 0 && (
                           <span className="text-[var(--text-muted)] font-mono">
                             ({msg.tokensBefore.toLocaleString()} tokens)
                           </span>
@@ -734,11 +736,11 @@ export const TranscriptView = memo(function TranscriptView({
                 return null;
               })}
 
-              {/* Immediate waiting indicator when running before the first streaming event arrives */}
+              {/* Immediate waiting indicator when running/compacting before streaming arrives */}
               {isRunning && !streamingMessage && activeTools.length === 0 && (
                 <div className="py-3 flex items-center gap-2 text-xs text-[var(--text-muted)]">
                   <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] animate-pulse-dot" />
-                  <span>Waiting for response…</span>
+                  <span>{isCompacting ? "Compacting context…" : "Waiting for response…"}</span>
                 </div>
               )}
 

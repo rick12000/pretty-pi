@@ -984,25 +984,27 @@ export class LiveSession {
       throw new RuntimeError("Cannot compact while agent is running", 409);
     }
     await this.waitForExtensions();
+    this.lastError = undefined;
     this.startedAt = Date.now();
     this.broadcastRuntime();
     try {
       await this.session.compact(customInstructions);
+    } catch (err) {
+      // session.compact() already emits compaction_end with errorMessage for non-abort failures
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!/abort|cancel/i.test(msg) && !this.ui.getNotices().some((n) => n.message.includes(msg))) {
+        this.ui.pushNotice(`Compaction failed: ${msg}`, "warning");
+      }
+    } finally {
       if (!this.ephemeral) {
         this.syncDiskWatermark();
         invalidateSessionFileCache(this.sessionFile);
       }
-      this.emit({
-        type: "transcript_reload",
-        reason: "compaction",
-        leafId: this.session.sessionManager.getLeafId(),
-      });
-      this.emitStateChanged();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      this.ui.pushNotice(`Compaction failed: ${msg}`, "warning");
-    } finally {
+      if (!this.isRunning()) {
+        this.startedAt = null;
+      }
       this.broadcastRuntime();
+      this.emitStateChanged();
       if (!this.ephemeral) this.onSessionsChanged("compaction");
     }
   }
@@ -1370,10 +1372,46 @@ export class LiveSession {
         this.reconcileQueueFromSdk(event.steering, event.followUp);
         break;
       }
-      case "compaction_start":
-      case "compaction_end": {
+      case "compaction_start": {
+        this.startedAt ??= Date.now();
+        this.lastError = undefined;
+        this.internalWriteDepth++;
         this.broadcastRuntime();
         this.emitStateChanged();
+        break;
+      }
+      case "compaction_end": {
+        this.internalWriteDepth = Math.max(0, this.internalWriteDepth - 1);
+        if (!this.ephemeral) {
+          this.syncDiskWatermark();
+          invalidateSessionFileCache(this.sessionFile);
+        }
+        if (!this.isRunning()) {
+          this.startedAt = null;
+        }
+        if (!event.aborted && event.errorMessage) {
+          this.ui.pushNotice(event.errorMessage, "warning");
+        }
+        if (event.result) {
+          this.emit({
+            type: "transcript_reload",
+            reason: "compaction",
+            leafId: this.session.sessionManager.getLeafId(),
+          });
+        }
+        this.broadcastRuntime();
+        this.emitStateChanged();
+        if (!this.ephemeral && event.result) {
+          this.onSessionsChanged("compaction");
+        }
+        break;
+      }
+      case "summarization_retry_scheduled": {
+        this.ui.pushNotice(
+          `Retrying compaction (${event.attempt}/${event.maxAttempts}): ${event.errorMessage}`,
+          "warning",
+        );
+        this.broadcastRuntime();
         break;
       }
       case "thinking_level_changed": {

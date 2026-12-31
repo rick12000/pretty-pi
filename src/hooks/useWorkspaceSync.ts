@@ -79,15 +79,19 @@ export function useWorkspaceSync(): WorkspaceState {
 
   useEffect(() => {
     let active = true;
-    void Promise.all([api.listSessions(), api.getModels(), api.getSettings()])
+    void Promise.allSettled([api.listSessions(), api.getModels(), api.getSettings()])
       .then(([sRes, mRes, cfgRes]) => {
         if (!active) return;
-        setSessions(sRes.sessions);
-        setModels(mRes.models);
-        setDefaultModel(mRes.defaultModel);
-        setSettings(cfgRes.settings);
-        setRecentWorkspaces(cfgRes.recentWorkspaces);
-        setCapabilities(cfgRes.capabilities);
+        if (sRes.status === "fulfilled") setSessions(sRes.value.sessions);
+        if (mRes.status === "fulfilled") {
+          setModels(mRes.value.models);
+          setDefaultModel(mRes.value.defaultModel);
+        }
+        if (cfgRes.status === "fulfilled") {
+          setSettings(cfgRes.value.settings);
+          setRecentWorkspaces(cfgRes.value.recentWorkspaces);
+          setCapabilities(cfgRes.value.capabilities);
+        }
       })
       .finally(() => {
         if (active) setLoading(false);

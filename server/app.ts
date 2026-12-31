@@ -527,7 +527,10 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
     if (params && method === "POST") {
       const body = await readJsonBody<{ customInstructions?: string }>(req);
       const live = await runtime.ensureSession(params.id);
-      void live.runCompaction(body.customInstructions);
+      if (live.isRunning()) {
+        throw new RuntimeError("Cannot compact while agent is running", 409);
+      }
+      void live.runCompaction(body.customInstructions).catch(() => {});
       sendJson(res, 200, { ok: true });
       return;
     }
