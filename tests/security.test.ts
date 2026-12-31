@@ -4,6 +4,7 @@ import type { IncomingMessage } from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
+import { createPrettyPiServer } from "../server/app.ts";
 import {
   hasParentDirectorySegment,
   hasWindowsStreamSegment,
@@ -11,7 +12,9 @@ import {
   isLocalRequestAllowed,
   isLoopbackUrl,
   isSafeRasterImageMimeType,
+  isWindowsUncOrDevicePath,
 } from "../server/security.ts";
+import { listDirectories } from "../server/workspace-files.ts";
 
 function fakeReq(headers: Record<string, string>, method = "GET"): IncomingMessage {
   return { headers, method } as unknown as IncomingMessage;
@@ -151,6 +154,14 @@ describe("Offline & Localhost Security Boundaries", () => {
     assert.equal(hasWindowsStreamSegment("C:\\repo\\dir::$INDEX_ALLOCATION"), true);
     assert.equal(hasWindowsStreamSegment("C:\\repo\\file.txt"), false);
 
+    assert.equal(isWindowsUncOrDevicePath("\\\\attacker.example\\share\\x"), true);
+    assert.equal(isWindowsUncOrDevicePath("\\\\?\\C:\\Windows\\win.ini"), true);
+    assert.equal(isWindowsUncOrDevicePath("\\\\.\\pipe\\test"), true);
+    assert.equal(isWindowsUncOrDevicePath("\\/attacker.example/share"), true);
+    assert.equal(isWindowsUncOrDevicePath("/\\attacker.example/share"), true);
+    assert.equal(isWindowsUncOrDevicePath("C:\\repo\\src\\index.ts"), false);
+    assert.equal(isWindowsUncOrDevicePath("/workspace/src/index.ts"), false);
+
     const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-sec-"));
     try {
       const inner = path.join(tmpRoot, "inside.txt");
@@ -161,8 +172,99 @@ describe("Offline & Localhost Security Boundaries", () => {
         false,
       );
       assert.equal(isExistingPathWithinRoots(os.tmpdir(), [tmpRoot]), false);
+      assert.equal(isExistingPathWithinRoots("\\\\192.0.2.1\\share\\file.txt", [tmpRoot]), false);
+      assert.equal(isExistingPathWithinRoots(`${inner}\0.png`, [tmpRoot]), false);
     } finally {
       fs.rmSync(tmpRoot, { recursive: true, force: true });
+    }
+  });
+
+  it("blocks cross-site static subresource fetches while allowing top-level document navigations", () => {
+    assert.equal(
+      isLocalRequestAllowed(
+        fakeReq({
+          host: "127.0.0.1:31415",
+          "sec-fetch-site": "cross-site",
+          "sec-fetch-mode": "no-cors",
+          "sec-fetch-dest": "image",
+        }),
+        false,
+      ),
+      false,
+    );
+    assert.equal(
+      isLocalRequestAllowed(
+        fakeReq({
+          host: "127.0.0.1:31415",
+          "sec-fetch-site": "same-site",
+          "sec-fetch-mode": "cors",
+          "sec-fetch-dest": "empty",
+        }),
+        false,
+      ),
+      false,
+    );
+    assert.equal(
+      isLocalRequestAllowed(
+        fakeReq({
+          host: "127.0.0.1:31415",
+          "sec-fetch-site": "cross-site",
+          "sec-fetch-mode": "navigate",
+          "sec-fetch-dest": "document",
+        }),
+        false,
+      ),
+      true,
+    );
+    assert.equal(
+      isLocalRequestAllowed(
+        fakeReq({
+          host: "127.0.0.1:31415",
+          "sec-fetch-site": "same-origin",
+          "sec-fetch-dest": "script",
+        }),
+        false,
+      ),
+      true,
+    );
+  });
+
+  it("rejects encoded UNC/device/stream paths in static serving and directory listing without filesystem probing", async () => {
+    const tmpStatic = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-static-"));
+    fs.writeFileSync(path.join(tmpStatic, "index.html"), "<!doctype html><title>ok</title>", "utf8");
+    const app = createPrettyPiServer({ staticDir: tmpStatic });
+    await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const addr = app.server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      const t0 = Date.now();
+      const uncRes = await fetch(`${base}/%5c%5c192.0.2.1%5cshare%5cprobe.png`);
+      await uncRes.text();
+      assert.equal(uncRes.status, 400);
+      assert.ok(Date.now() - t0 < 2_000, "UNC static request should fail immediately without SMB I/O");
+
+      const driveRes = await fetch(`${base}/C:/Windows/win.ini`);
+      await driveRes.text();
+      assert.equal(driveRes.status, 404);
+
+      const adsRes = await fetch(`${base}/index.html::$DATA`);
+      await adsRes.text();
+      assert.equal(adsRes.status, 404);
+
+      const okRes = await fetch(`${base}/`);
+      await okRes.text();
+      assert.equal(okRes.status, 200);
+
+      // listDirectories ignores UNC targets immediately without SMB I/O and falls back safely to homedir
+      const t1 = Date.now();
+      const dirListing = listDirectories("\\\\192.0.2.1\\share\\probe");
+      assert.ok(Date.now() - t1 < 2_000, "UNC listDirectories should fail immediately without SMB I/O");
+      assert.equal(dirListing.currentPath, path.resolve(os.homedir()));
+    } finally {
+      await app.close();
+      fs.rmSync(tmpStatic, { recursive: true, force: true });
     }
   });
 });

@@ -23,7 +23,12 @@ import {
 } from "../harness-capabilities.js";
 import { ensurePiHttpDispatcher } from "../http-dispatcher.js";
 import { getDefaultLocalModel, isAllowedLocalModel } from "../local-models.js";
-import { getProjectTrustInfo, projectTrustReloadOptions } from "../security.js";
+import {
+  getProjectTrustInfo,
+  hasWindowsStreamSegment,
+  isWindowsUncOrDevicePath,
+  projectTrustReloadOptions,
+} from "../security.js";
 import {
   invalidateSessionFileCache,
   NO_COMMAND_GATE_CUSTOM_TYPE,
@@ -340,7 +345,18 @@ export class SessionRuntimeManager {
     noWebAccess?: boolean;
     noCommandGate?: boolean;
   }): Promise<LiveSession> {
+    if (
+      !options.cwd ||
+      options.cwd.includes("\0") ||
+      isWindowsUncOrDevicePath(options.cwd) ||
+      hasWindowsStreamSegment(options.cwd)
+    ) {
+      throw new RuntimeError("Invalid workspace directory path.", 400);
+    }
     const cwd = path.resolve(options.cwd);
+    if (isWindowsUncOrDevicePath(cwd) || hasWindowsStreamSegment(cwd)) {
+      throw new RuntimeError("Invalid workspace directory path.", 400);
+    }
     if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
       throw new RuntimeError(`Directory does not exist: ${cwd}`, 400);
     }

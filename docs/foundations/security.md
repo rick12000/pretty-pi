@@ -18,16 +18,16 @@ flowchart LR
 
 ### Network and Origin Isolation
 
-- **Loopback-only binding**: `server/index.ts` binds exclusively to `127.0.0.1` — never `0.0.0.0` or LAN interfaces.
+- **Single-user, loopback-only scope**: Pretty Pi is designed for a single-user personal machine (see `design-principles/scope-and-threat-model.md`). `server/index.ts` binds exclusively to `127.0.0.1` — never `0.0.0.0` or LAN interfaces — and is not intended for multi-user hosts or port-forwarded/network-exposed deployments.
 - **DNS rebinding protection**: `isLocalRequestAllowed()` rejects any request whose `Host` header is missing, malformed, or not a loopback hostname (`localhost`, `127.0.0.1`, `::1`).
-- **CSRF protection**: Mutating API calls reject cross-origin `Origin` headers, non-`same-origin` `Sec-Fetch-Site` headers, and classic HTML simple-form `Content-Type` values (`application/x-www-form-urlencoded`, `multipart/form-data`, `text/plain`).
+- **CSRF & Fetch Metadata protection**: Mutating API calls reject cross-origin `Origin` headers, non-`same-origin` `Sec-Fetch-Site` headers, and classic HTML simple-form `Content-Type` values (`application/x-www-form-urlencoded`, `multipart/form-data`, `text/plain`). Static asset routes also reject cross-site subresource fetches while permitting direct top-level document navigations.
 - **Strict offline CSP**: Served HTML enforces `default-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'`. All fonts (`Inter Variable`, `JetBrains Mono Variable`, `KaTeX`), brand assets, and syntax-highlighting grammars are bundled locally — no CDNs, telemetry, analytics, or update checks.
 
 ### Inference and Content Controls
 
 - **Local-only model catalog**: `server/local-models.ts` retains only providers in `~/.pi/agent/models.json` whose `baseUrl` resolves to a loopback address. Attempts to create a session or switch to any non-loopback model are rejected with `403`.
-- **Raster-only image allowlist**: Image attachments and `data:` URL rendering allow only `image/png`, `image/jpeg`, `image/webp`, and `image/gif`, blocking `image/svg+xml` to eliminate script-bearing SVG payloads.
-- **Canonical path containment**: Both `@` workspace file search (`server/workspace-files.ts`) and static asset serving (`serveStatic` in `server/app.ts`) verify paths using `realpathSync`, rejecting `..` parent traversal, symlink escapes, and Windows NTFS alternate data streams.
+- **Raster-only image allowlist**: Image attachments, `data:` URL rendering, and Markdown `<img>` elements allow only safe base64 raster images (`image/png`, `image/jpeg`, `image/webp`, `image/gif`), blocking SVG payloads and preventing Markdown-driven same-origin HTTP probes.
+- **Lexical-first canonical path containment**: Static asset serving (`serveStaticFile` in `server/http-utils.ts`), directory browsing (`server/workspace-files.ts`), and `isExistingPathWithinRoots()` (`server/security.ts`) reject backslashes, NUL bytes, Windows UNC/device paths, parent traversal (`..`), and NTFS alternate data streams—and verify lexical root containment before invoking `fs.realpathSync`, preventing outbound Windows SMB/WebDAV resolution.
 
 ### Workspace Trust
 

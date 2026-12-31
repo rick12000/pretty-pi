@@ -68,15 +68,26 @@ export function isLocalRequestAllowed(req: IncomingMessage, isApi: boolean): boo
   if (!hostname) return false;
   if (!isLoopbackHostname(hostname)) return false;
 
-  if (!isApi) return true;
-
   const fetchSite = req.headers["sec-fetch-site"];
+  const method = (req.method ?? "GET").toUpperCase();
+  if (!isApi) {
+    if (typeof fetchSite === "string" && fetchSite !== "same-origin" && fetchSite !== "none") {
+      const fetchMode = req.headers["sec-fetch-mode"];
+      const fetchDest = req.headers["sec-fetch-dest"];
+      const isTopLevelDocumentNav =
+        method === "GET" && fetchMode === "navigate" && fetchDest === "document";
+      if (!isTopLevelDocumentNav) {
+        return false;
+      }
+    }
+    return true;
+  }
+
   if (typeof fetchSite === "string" && fetchSite !== "same-origin" && fetchSite !== "none") {
     return false;
   }
 
   // Block classic HTML simple-form CSRF Content-Types on mutating API calls
-  const method = (req.method ?? "GET").toUpperCase();
   if (method !== "GET" && method !== "HEAD" && method !== "OPTIONS") {
     const rawCt = req.headers["content-type"];
     if (typeof rawCt === "string") {
@@ -137,8 +148,14 @@ export function applySecurityHeaders(res: ServerResponse, isHtml: boolean): void
   }
 }
 
+export function isWindowsUncOrDevicePath(value: string): boolean {
+  if (/^\\\\|^\\\/|^\/\\/.test(value)) return true;
+  if (process.platform === "win32" && value.startsWith("//")) return true;
+  return false;
+}
+
 export function isWindowsAbsolutePath(value: string): boolean {
-  return /^[a-zA-Z]:[\\/]/.test(value) || /^\\\\[^\\]+\\[^\\]+/.test(value);
+  return /^[a-zA-Z]:[\\/]/.test(value) || isWindowsUncOrDevicePath(value);
 }
 
 export function realPathOrResolved(target: string): string {
@@ -183,22 +200,46 @@ export function isPathWithinRoot(target: string, root: string): boolean {
 }
 
 export function isExistingPathWithinRoots(target: string, roots: Iterable<string>): boolean {
-  if (!target || hasParentDirectorySegment(target) || hasWindowsStreamSegment(target)) {
+  if (
+    !target ||
+    target.includes("\0") ||
+    hasParentDirectorySegment(target) ||
+    hasWindowsStreamSegment(target) ||
+    isWindowsUncOrDevicePath(target)
+  ) {
     return false;
   }
+
+  // Enforce lexical containment BEFORE calling fs.realpathSync(target) so an
+  // out-of-root Windows UNC/device path can never trigger SMB/WebDAV I/O.
+  const resolvedRoots: string[] = [];
+  let lexicallyWithinAnyRoot = false;
+  for (const root of roots) {
+    if (isPathWithinRoot(target, root)) {
+      lexicallyWithinAnyRoot = true;
+    }
+    try {
+      const realRoot = fs.realpathSync(root);
+      resolvedRoots.push(realRoot);
+      if (isPathWithinRoot(target, realRoot)) {
+        lexicallyWithinAnyRoot = true;
+      }
+    } catch {
+      // Ignore unreachable root
+    }
+  }
+  if (!lexicallyWithinAnyRoot || resolvedRoots.length === 0) {
+    return false;
+  }
+
   let realTarget: string;
   try {
     realTarget = fs.realpathSync(target);
   } catch {
     return false;
   }
-  for (const root of roots) {
-    try {
-      const realRoot = fs.realpathSync(root);
-      if (isPathWithinRoot(realTarget, realRoot)) return true;
-    } catch {
-      // Ignore unreachable root
-    }
+  for (const realRoot of resolvedRoots) {
+    if (isPathWithinRoot(realTarget, realRoot)) return true;
   }
   return false;
 }

@@ -463,7 +463,10 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
     for (const closer of [...activeSseClosers]) closer();
     activeSseClosers.clear();
     await runtime.shutdownAll();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeIdleConnections?.();
+    });
   };
 
   return { server, runtime, close };

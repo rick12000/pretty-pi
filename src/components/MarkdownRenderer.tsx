@@ -162,6 +162,25 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, classN
               </a>
             );
           },
+          img({ src, alt }) {
+            const safeSrc =
+              typeof src === "string" &&
+              /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(src)
+                ? src
+                : "";
+            if (!safeSrc) {
+              return alt ? (
+                <span className="text-xs text-[var(--text-muted)]">[{alt}]</span>
+              ) : null;
+            }
+            return (
+              <img
+                src={safeSrc}
+                alt={alt ?? ""}
+                className="max-h-96 rounded-lg border border-[var(--border-subtle)]"
+              />
+            );
+          },
         }}
       >
         {normalized}

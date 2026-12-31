@@ -2,7 +2,15 @@ import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
 import { RuntimeError } from "./errors.js";
-import { applySecurityHeaders, isExistingPathWithinRoots } from "./security.js";
+import {
+  applySecurityHeaders,
+  hasParentDirectorySegment,
+  hasWindowsStreamSegment,
+  isExistingPathWithinRoots,
+  isPathWithinRoot,
+  isWindowsAbsolutePath,
+  isWindowsUncOrDevicePath,
+} from "./security.js";
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024; // 16 MB for image attachments
 const SSE_HEARTBEAT_MS = 20_000;
@@ -131,10 +139,29 @@ export function serveStaticFile(res: ServerResponse, staticDir: string, pathname
     res.end("Bad Request");
     return;
   }
+  if (decodedPath.includes("\0") || decodedPath.includes("\\")) {
+    applySecurityHeaders(res, false);
+    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Bad Request");
+    return;
+  }
   const safeRel = decodedPath === "/" ? "index.html" : decodedPath.replace(/^\/+/, "");
+  if (
+    !safeRel ||
+    hasParentDirectorySegment(safeRel) ||
+    hasWindowsStreamSegment(safeRel) ||
+    isWindowsAbsolutePath(safeRel) ||
+    isWindowsUncOrDevicePath(safeRel) ||
+    path.isAbsolute(safeRel)
+  ) {
+    applySecurityHeaders(res, false);
+    res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Not Found");
+    return;
+  }
   const candidate = path.resolve(staticDir, safeRel);
   let isCandidateFile = false;
-  if (isExistingPathWithinRoots(candidate, [staticDir])) {
+  if (isPathWithinRoot(candidate, staticDir) && isExistingPathWithinRoots(candidate, [staticDir])) {
     try {
       isCandidateFile = fs.statSync(candidate).isFile();
     } catch {

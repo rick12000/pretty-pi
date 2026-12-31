@@ -2,7 +2,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { DirectoryEntryItem, FileSuggestionItem } from "../shared/contracts.js";
-import { hasParentDirectorySegment, hasWindowsStreamSegment, isExistingPathWithinRoots } from "./security.js";
+import {
+  hasParentDirectorySegment,
+  hasWindowsStreamSegment,
+  isExistingPathWithinRoots,
+  isWindowsUncOrDevicePath,
+} from "./security.js";
 
 const IGNORED_DIRS = new Set([
   ".git",
@@ -108,9 +113,13 @@ export function listDirectories(requestedPath?: string): {
   parentPath: string | null;
   entries: DirectoryEntryItem[];
 } {
-  const target = requestedPath?.trim() ? path.resolve(requestedPath.trim()) : os.homedir();
+  const raw = requestedPath?.trim() ?? "";
+  const unsafeInput =
+    Boolean(raw) &&
+    (raw.includes("\0") || isWindowsUncOrDevicePath(raw) || hasWindowsStreamSegment(raw));
+  const target = raw && !unsafeInput ? path.resolve(raw) : os.homedir();
   let isDir = false;
-  if (!hasWindowsStreamSegment(target)) {
+  if (!unsafeInput && !isWindowsUncOrDevicePath(target) && !hasWindowsStreamSegment(target)) {
     try {
       isDir = fs.statSync(target).isDirectory();
     } catch {
