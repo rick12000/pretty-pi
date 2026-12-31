@@ -1,0 +1,169 @@
+name: CI/CD
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-cd-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
+env:
+  NODE_VERSION: "22.19.0"
+
+jobs:
+  verify:
+    name: Verify and Build
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Verify pinned dependencies
+        run: npm run deps:verify-pins
+
+      - name: Verify license compliance
+        run: npm run licenses:check
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Build
+        run: npm run build
+
+  unit-tests:
+    name: Unit Tests
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Run unit tests
+        run: npm test
+
+  security-audit:
+    name: Dependency Security Audit
+    runs-on: windows-latest
+    timeout-minutes: 10
+    needs: [verify, unit-tests]
+    if: github.ref == 'refs/heads/main' || github.base_ref == 'main'
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Install locked dependencies
+        run: npm ci
+
+      - name: Audit dependencies
+        run: npm audit --audit-level=high
+
+  draft-release:
+    name: Create Draft Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [verify, unit-tests, security-audit]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Check if draft release should be created
+        id: release_check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          node << 'EOF'
+          import fs from "node:fs";
+
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          const current = String(pkg.version || "").trim();
+          if (!current) throw new Error("Missing version in package.json");
+
+          const parse = (v) => v.replace(/^v/i, "").split(".").map((n) => Number.parseInt(n, 10) || 0);
+          const cmp = (a, b) => {
+            const pa = parse(a);
+            const pb = parse(b);
+            for (let i = 0; i < 3; i += 1) {
+              if (pa[i] !== pb[i]) return pa[i] - pb[i];
+            }
+            return 0;
+          };
+
+          const repo = process.env.GITHUB_REPOSITORY;
+          const headers = {
+            Authorization: `Bearer ${process.env.GITHUB_TOKEN}`,
+            Accept: "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+          };
+
+          const res = await fetch(`https://api.github.com/repos/${repo}/releases?per_page=100`, { headers });
+          if (!res.ok) throw new Error(`GitHub API error: HTTP ${res.status}`);
+          const releases = await res.json();
+
+          const tag = `v${current}`;
+          const exists = releases.some((r) => r.tag_name === tag);
+          const published = releases.filter((r) => !r.draft && !r.prerelease);
+          const latest = published.map((r) => r.tag_name).sort((a, b) => cmp(b, a))[0] || "0.0.0";
+
+          const shouldCreate = !exists && cmp(current, latest) > 0;
+          console.log(`Current: ${current} | Latest published: ${latest} | Exists: ${exists} | Create draft: ${shouldCreate}`);
+
+          fs.appendFileSync(
+            process.env.GITHUB_OUTPUT,
+            `current_version=${current}\nshould_create=${shouldCreate}\n`,
+          );
+          EOF
+
+      - name: Archive source code
+        if: steps.release_check.outputs.should_create == 'true'
+        env:
+          VERSION: ${{ steps.release_check.outputs.current_version }}
+        run: |
+          git archive --format=zip --prefix="pretty-pi-v${VERSION}/" -o "pretty-pi-v${VERSION}-source.zip" HEAD
+          sha256sum "pretty-pi-v${VERSION}-source.zip" > "pretty-pi-v${VERSION}-source.zip.sha256"
+
+      - name: Create draft GitHub release
+        if: steps.release_check.outputs.should_create == 'true'
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: v${{ steps.release_check.outputs.current_version }}
+          name: v${{ steps.release_check.outputs.current_version }}
+          draft: true
+          prerelease: false
+          files: |
+            pretty-pi-v${{ steps.release_check.outputs.current_version }}-source.zip
+            pretty-pi-v${{ steps.release_check.outputs.current_version }}-source.zip.sha256
+          body: |
+            *Add release notes before publishing.*
+
+            **Commit:** ${{ github.sha }}
