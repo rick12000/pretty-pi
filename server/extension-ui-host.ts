@@ -301,6 +301,10 @@ export class ExtensionUiHost {
       setWorkingIndicator: () => {},
       setHiddenThinkingLabel: () => {},
       setWidget: (key, content, options) => {
+        // @juicesharp/rpiv-todo tracks a single module-level activeRenderSession across the
+        // whole Node process, which breaks multi-session web servers. Pretty Pi renders
+        // authoritative per-session todos directly from each session branch instead.
+        if (key === "rpiv-todos") return;
         const prev = this.widgets.get(key);
         if (prev?.component) {
           try {

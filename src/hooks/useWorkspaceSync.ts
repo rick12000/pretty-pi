@@ -19,6 +19,7 @@ import type {
   SessionStreamEvent,
   SessionSummary,
   ThinkingLevel,
+  TodoSnapshot,
 } from "@shared/contracts";
 import { applyAssistantDelta } from "@shared/streaming-reducer";
 import { api } from "../api";
@@ -193,6 +194,7 @@ export interface ActiveSessionState {
   pendingUiRequest: ExtensionUiRequest | null;
   extensionWidgets: ExtensionWidgetItem[];
   extensionHeader: string[] | null;
+  todos: TodoSnapshot | null;
   notices: ExtensionNotice[];
   model: { provider: string; id: string } | null;
   thinkingLevel: ThinkingLevel;
@@ -261,6 +263,7 @@ export function useSessionSync(
   const [pendingUiRequest, setPendingUiRequest] = useState<ExtensionUiRequest | null>(null);
   const [extensionWidgets, setExtensionWidgets] = useState<ExtensionWidgetItem[]>([]);
   const [extensionHeader, setExtensionHeader] = useState<string[] | null>(null);
+  const [todos, setTodos] = useState<TodoSnapshot | null>(null);
   const [notices, setNotices] = useState<ExtensionNotice[]>([]);
   const [model, setModel] = useState<{ provider: string; id: string } | null>(null);
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevel>("low");
@@ -291,6 +294,7 @@ export function useSessionSync(
     setPendingUiRequest(snap.pendingUiRequest);
     setExtensionWidgets(snap.extensionWidgets);
     setExtensionHeader(snap.extensionHeader);
+    setTodos(res.todos ?? snap.todos ?? null);
     setNotices(snap.notices);
   }, []);
 
@@ -310,6 +314,7 @@ export function useSessionSync(
         if (res.model) setModel(res.model);
         setThinkingLevel(res.thinkingLevel);
         if (res.contextUsage) setContextUsage(res.contextUsage);
+        if (res.todos !== undefined) setTodos(res.todos);
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
       }
@@ -387,6 +392,7 @@ export function useSessionSync(
       setPendingUiRequest(null);
       setExtensionWidgets([]);
       setExtensionHeader(null);
+      setTodos(null);
       setNotices([]);
       setContextUsage(null);
       setProjectTrust(null);
@@ -411,6 +417,7 @@ export function useSessionSync(
       setPendingUiRequest(null);
       setExtensionWidgets([]);
       setExtensionHeader(null);
+      setTodos(null);
       setLoading(true);
     }
     setError(null);
@@ -480,6 +487,7 @@ export function useSessionSync(
             setPendingUiRequest(s.pendingUiRequest);
             setExtensionWidgets(s.extensionWidgets);
             setExtensionHeader(s.extensionHeader);
+            if (s.todos !== undefined) setTodos(s.todos);
             setNotices(s.notices);
             if (s.model) setModel(s.model);
             setThinkingLevel(s.thinkingLevel);
@@ -595,6 +603,17 @@ export function useSessionSync(
             setExtensionWidgets(event.widgets);
             setExtensionHeader(event.header);
             break;
+          case "todos_updated":
+            setTodos(event.todos);
+            patchCachedDetail(sessionId, (prev) => ({
+              ...prev,
+              todos: event.todos,
+              runtimeSnapshot: {
+                ...prev.runtimeSnapshot,
+                todos: event.todos,
+              },
+            }));
+            break;
           case "state_changed":
             if (event.model) setModel(event.model);
             setThinkingLevel(event.thinkingLevel);
@@ -635,6 +654,7 @@ export function useSessionSync(
     pendingUiRequest,
     extensionWidgets,
     extensionHeader,
+    todos,
     notices,
     model,
     thinkingLevel,

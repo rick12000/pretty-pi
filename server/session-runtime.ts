@@ -50,9 +50,11 @@ import {
   NO_COMMAND_GATE_CUSTOM_TYPE,
   NO_WEB_ACCESS_CUSTOM_TYPE,
   normalizeRawMessageToDisplay,
+  parseTodoStateFromBranch,
   readNoCommandGateFlag,
   readNoWebAccessFlag,
   resolveSessionFilePath,
+  TODO_STATE_ENTRY_TYPE,
 } from "./session-store.js";
 import { getAppSettings, recordRecentWorkspace, saveRoundDuration } from "./settings-store.js";
 
@@ -252,6 +254,7 @@ export class LiveSession {
   private pendingPromptCount = 0;
   private startedAt: number | null = null;
   private lastError: string | undefined;
+  private lastTodosKey = "null";
   private liveMsgCounter = 0;
   private currentAssistantMsgId: string | null = null;
   private unsubscribeSdk: (() => void) | null = null;
@@ -400,6 +403,8 @@ export class LiveSession {
       undefined,
       this.getRoundDurationsMap(),
     );
+    const todos = parseTodoStateFromBranch(this.session.sessionManager);
+    this.lastTodosKey = JSON.stringify(todos);
     return {
       sessionId: this.id,
       ...(this.ephemeral ? { ephemeral: true } : {}),
@@ -414,6 +419,7 @@ export class LiveSession {
       pendingUiRequest: this.ui.getActiveRequest(),
       extensionWidgets: this.ui.getWidgets(),
       extensionHeader: this.ui.getHeader(),
+      todos,
       notices: this.ui.getNotices(),
       model: this.getModel(),
       thinkingLevel: this.getThinkingLevel(),
@@ -1082,6 +1088,7 @@ export class LiveSession {
         reason: "navigate_tree",
         leafId: this.session.sessionManager.getLeafId(),
       });
+      this.emitTodosIfChanged();
       this.emitStateChanged();
       if (!this.ephemeral) this.onSessionsChanged("navigate_tree");
     }
@@ -1325,6 +1332,9 @@ export class LiveSession {
             typeof raw.toolCallId === "string" ? raw.toolCallId : String(++this.liveMsgCounter);
           const msg = normalizeRawMessageToDisplay(raw, `live-tool-${tcId}`);
           this.emit({ type: "message_end", message: msg });
+          if (raw.toolName === "todo") {
+            this.emitTodosIfChanged();
+          }
           this.syncDiskWatermark();
           this.emitStateChanged();
         }
@@ -1399,6 +1409,7 @@ export class LiveSession {
             leafId: this.session.sessionManager.getLeafId(),
           });
         }
+        this.emitTodosIfChanged();
         this.broadcastRuntime();
         this.emitStateChanged();
         if (!this.ephemeral && event.result) {
@@ -1412,6 +1423,12 @@ export class LiveSession {
           "warning",
         );
         this.broadcastRuntime();
+        break;
+      }
+      case "entry_appended": {
+        if (event.entry.type === "custom" && event.entry.customType === TODO_STATE_ENTRY_TYPE) {
+          this.emitTodosIfChanged();
+        }
         break;
       }
       case "thinking_level_changed": {
@@ -1534,6 +1551,14 @@ export class LiveSession {
     if (timer) clearTimeout(timer);
     this.toolUpdateTimers.delete(toolCallId);
     this.pendingToolOutputs.delete(toolCallId);
+  }
+
+  private emitTodosIfChanged(): void {
+    const todos = parseTodoStateFromBranch(this.session.sessionManager);
+    const key = JSON.stringify(todos);
+    if (key === this.lastTodosKey) return;
+    this.lastTodosKey = key;
+    this.emit({ type: "todos_updated", todos });
   }
 
   private emitStateChanged(): void {

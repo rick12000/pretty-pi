@@ -21,6 +21,7 @@ import {
   ExtensionBlockingPanel,
   ExtensionWidgetsBar,
   NoticeStack,
+  TodoListBar,
 } from "./components/ExtensionInterface";
 import { SettingsModal } from "./components/SettingsModal";
 import { Sidebar } from "./components/Sidebar";
@@ -771,6 +772,8 @@ export function App() {
                 }}
               />
             )}
+
+            <TodoListBar todos={sessionState.todos} />
 
             <ExtensionWidgetsBar
               widgets={sessionState.extensionWidgets}

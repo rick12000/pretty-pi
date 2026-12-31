@@ -1,10 +1,11 @@
-import { AlertTriangle, Check, Info, TerminalSquare, X } from "lucide-react";
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Circle, Info, ListTodo, TerminalSquare, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type {
   ExtensionNotice,
   ExtensionUiRequest,
   ExtensionUiResponse,
   ExtensionWidgetItem,
+  TodoSnapshot,
 } from "@shared/contracts";
 import { AnsiView } from "./AnsiView";
 
@@ -285,6 +286,114 @@ export function ExtensionBlockingPanel({
       <div className="px-3 py-1 border-t border-[var(--border-subtle)] text-[10.5px] text-[var(--text-muted)]">
         Click inside or use keyboard directly (arrows, Enter, Space, Esc).
       </div>
+    </div>
+  );
+}
+
+export function TodoListBar({ todos }: { todos: TodoSnapshot | null }) {
+  const allCompleted = Boolean(todos && todos.totalCount > 0 && todos.completedCount === todos.totalCount);
+  const [expanded, setExpanded] = useState(!allCompleted);
+  const prevAllCompletedRef = useRef(allCompleted);
+
+  useEffect(() => {
+    if (allCompleted && !prevAllCompletedRef.current) {
+      setExpanded(false);
+    } else if (!allCompleted && prevAllCompletedRef.current) {
+      setExpanded(true);
+    }
+    prevAllCompletedRef.current = allCompleted;
+  }, [allCompleted]);
+
+  if (!todos || todos.tasks.length === 0) return null;
+
+  const activeTask = todos.tasks.find((t) => t.status === "in_progress");
+  const completedIds = new Set(
+    todos.tasks.filter((t) => t.status === "completed").map((t) => t.id),
+  );
+  const pct = todos.totalCount > 0 ? Math.round((todos.completedCount / todos.totalCount) * 100) : 0;
+
+  return (
+    <div className="mb-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 overflow-hidden">
+      <button
+        type="button"
+        onClick={() => setExpanded((v) => !v)}
+        aria-expanded={expanded}
+        className="w-full flex items-center gap-2 px-3 py-2 text-left text-xs hover:bg-[var(--bg-hover)]/60 transition-colors"
+      >
+        {expanded ? (
+          <ChevronDown className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+        ) : (
+          <ChevronRight className="w-3.5 h-3.5 text-[var(--text-muted)] shrink-0" />
+        )}
+        <ListTodo
+          className={`w-3.5 h-3.5 shrink-0 ${
+            allCompleted ? "text-[var(--success)]" : "text-[var(--accent)]"
+          }`}
+        />
+        <span className="font-medium text-[var(--text-primary)] shrink-0">Todos</span>
+        <span className="text-[11px] font-mono tabular-nums text-[var(--text-muted)] shrink-0">
+          {todos.completedCount}/{todos.totalCount}
+        </span>
+        {!expanded && activeTask && (
+          <span className="text-[11.5px] text-[var(--text-secondary)] truncate min-w-0 ml-1">
+            {activeTask.activeForm || activeTask.subject}
+          </span>
+        )}
+        <div className="ml-auto w-16 h-1 rounded-full bg-[var(--bg-canvas)] overflow-hidden shrink-0">
+          <div
+            className={`h-full transition-all duration-300 ${
+              allCompleted ? "bg-[var(--success)]" : "bg-[var(--accent)]"
+            }`}
+            style={{ width: `${pct}%` }}
+          />
+        </div>
+      </button>
+
+      {expanded && (
+        <ul className="m-0 px-3 pt-1 pb-2.5 space-y-1 max-h-48 overflow-y-auto border-t border-[var(--border-subtle)]/70 list-none">
+          {todos.tasks.map((task) => {
+            const isBlocked =
+              task.status === "pending" &&
+              Boolean(task.blockedBy?.some((id) => !completedIds.has(id)));
+            const label =
+              task.status === "in_progress"
+                ? task.activeForm || task.subject
+                : task.subject;
+            return (
+              <li
+                key={task.id}
+                className="flex items-start gap-2 text-xs leading-snug py-0.5"
+              >
+                {task.status === "completed" ? (
+                  <Check className="w-3.5 h-3.5 text-[var(--success)] shrink-0 mt-0.5" />
+                ) : task.status === "in_progress" ? (
+                  <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0 mt-0.5">
+                    <span className="w-2 h-2 rounded-full bg-[var(--accent)] animate-pulse-dot" />
+                  </span>
+                ) : (
+                  <Circle className="w-3.5 h-3.5 text-[var(--text-muted)]/70 shrink-0 mt-0.5" />
+                )}
+                <span
+                  className={`flex-1 min-w-0 break-words ${
+                    task.status === "completed"
+                      ? "text-[var(--text-muted)] line-through"
+                      : task.status === "in_progress"
+                        ? "text-[var(--text-primary)] font-medium"
+                        : "text-[var(--text-secondary)]"
+                  }`}
+                >
+                  {label}
+                </span>
+                {isBlocked && (
+                  <span className="text-[10px] font-mono text-[var(--text-muted)] shrink-0 mt-0.5">
+                    blocked
+                  </span>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      )}
     </div>
   );
 }

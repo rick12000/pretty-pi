@@ -182,6 +182,22 @@ export interface ExtensionWidgetItem {
   placement: "aboveEditor" | "belowEditor";
 }
 
+export type TodoStatus = "pending" | "in_progress" | "completed";
+
+export interface TodoItem {
+  id: number;
+  subject: string;
+  activeForm?: string;
+  status: TodoStatus;
+  blockedBy?: number[];
+}
+
+export interface TodoSnapshot {
+  tasks: TodoItem[];
+  totalCount: number;
+  completedCount: number;
+}
+
 export type ExtensionUiRequest =
   | {
       id: string;
@@ -255,6 +271,7 @@ export interface SessionStreamSnapshot {
   pendingUiRequest: ExtensionUiRequest | null;
   extensionWidgets: ExtensionWidgetItem[];
   extensionHeader: string[] | null;
+  todos?: TodoSnapshot | null;
   notices: ExtensionNotice[];
   model: { provider: string; id: string } | null;
   thinkingLevel: ThinkingLevel;
@@ -271,6 +288,7 @@ export interface SessionDetailResponse {
   model: { provider: string; id: string } | null;
   thinkingLevel: ThinkingLevel;
   contextUsage: ContextUsageInfo | null;
+  todos?: TodoSnapshot | null;
   projectTrust: ProjectTrustInfo;
   runtimeSnapshot: SessionStreamSnapshot;
 }
@@ -294,6 +312,7 @@ export type SessionStreamEvent =
       widgets: ExtensionWidgetItem[];
       header: string[] | null;
     }
+  | { type: "todos_updated"; todos: TodoSnapshot | null }
   | {
       type: "state_changed";
       model: { provider: string; id: string } | null;

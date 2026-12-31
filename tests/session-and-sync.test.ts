@@ -1036,4 +1036,156 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("tracks @juicesharp/rpiv-todo state per session, suppresses singleton widget, and updates live", async () => {
+    const { LiveSession } = await import("../server/session-runtime.ts");
+    const { parseTodoStateFromBranch, TODO_STATE_ENTRY_TYPE } = await import(
+      "../server/session-store.ts"
+    );
+    const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+
+    // 1. Suppresses broken singleton "rpiv-todos" widget while preserving other widgets
+    const widgetHost = new ExtensionUiHost({
+      isAlive: () => true,
+      onRequestOpened: () => {},
+      onRequestClosed: () => {},
+      onNotice: () => {},
+      onDisplaysChanged: () => {},
+    });
+    const uiCtx = widgetHost.createContext();
+    uiCtx.setWidget("rpiv-todos", ["stale singleton task"]);
+    uiCtx.setWidget("other-widget", ["keep me"]);
+    assert.deepEqual(widgetHost.getWidgets().map((w) => w.key), ["other-widget"]);
+    widgetHost.dispose();
+
+    // 2. Two independent sessions keep separate todos (zero cross-session leak)
+    const smA = SessionManager.inMemory(process.cwd());
+    const smB = SessionManager.inMemory(process.cwd());
+    const smEmpty = SessionManager.inMemory(process.cwd());
+
+    assert.equal(parseTodoStateFromBranch(smEmpty), null);
+
+    // Older toolResult in session A is overridden by newer rpiv-todo-state custom entry
+    smA.appendMessage({
+      role: "toolResult",
+      toolCallId: "tc-1",
+      toolName: "todo",
+      content: [{ type: "text", text: "ok" }],
+      details: {
+        action: "create",
+        params: {},
+        nextId: 2,
+        tasks: [{ id: 1, subject: "Stale toolResult task", status: "pending" }],
+      },
+      isError: false,
+      timestamp: 1,
+    });
+    smA.appendCustomEntry(TODO_STATE_ENTRY_TYPE, {
+      action: "update",
+      params: {},
+      nextId: 4,
+      tasks: [
+        { id: 1, subject: "Task A1", status: "completed" },
+        { id: 2, subject: "Task A2", activeForm: "Working on A2", status: "in_progress" },
+        { id: 3, subject: "Removed task", status: "deleted" },
+      ],
+    });
+
+    smB.appendCustomEntry(TODO_STATE_ENTRY_TYPE, {
+      action: "create",
+      params: {},
+      nextId: 2,
+      tasks: [{ id: 1, subject: "Task B1", status: "pending" }],
+    });
+
+    const parsedA = parseTodoStateFromBranch(smA);
+    const parsedB = parseTodoStateFromBranch(smB);
+    assert.deepEqual(parsedA, {
+      tasks: [
+        { id: 1, subject: "Task A1", status: "completed" },
+        { id: 2, subject: "Task A2", activeForm: "Working on A2", status: "in_progress" },
+      ],
+      totalCount: 2,
+      completedCount: 1,
+    });
+    assert.deepEqual(parsedB, {
+      tasks: [{ id: 1, subject: "Task B1", status: "pending" }],
+      totalCount: 1,
+      completedCount: 0,
+    });
+
+    // 3. LiveSession emits todos_updated on entry_appended and message_end
+    type Listener = (ev: Record<string, unknown>) => void;
+    let listenerA: Listener | null = null;
+    const fakeSessionA = {
+      sessionId: smA.getSessionId(),
+      sessionFile: "",
+      isStreaming: false,
+      isCompacting: false,
+      isRetrying: false,
+      isBashRunning: false,
+      model: { provider: "local-qwen", id: "gotenks-large" },
+      thinkingLevel: "low",
+      sessionManager: smA,
+      agent: { abort: () => {} },
+      extensionRunner: { getRegisteredCommands: () => [], getCommand: () => undefined },
+      resourceLoader: { getPrompts: () => ({ prompts: [] }), getSkills: () => ({ skills: [] }) },
+      getContextUsage: () => null,
+      subscribe: (fn: Listener) => {
+        listenerA = fn;
+        return () => {
+          listenerA = null;
+        };
+      },
+      bindExtensions: async () => {},
+      dispose: async () => {},
+    };
+
+    const events: Array<{ type: string; todos?: { completedCount: number; totalCount: number } | null }> = [];
+    const liveA = new LiveSession(fakeSessionA as never, {
+      onRuntimeChange: () => {},
+      onSessionsChanged: () => {},
+      onDisposeSelf: () => {},
+      onExternalDiskChange: () => {},
+      onNewSessionFromExtension: async () => null,
+    });
+    liveA.subscribe((ev) => {
+      if (ev.type === "snapshot") {
+        events.push({ type: "snapshot", todos: ev.snapshot.todos });
+      } else if (ev.type === "todos_updated") {
+        events.push({ type: "todos_updated", todos: ev.todos });
+      }
+    });
+
+    assert.equal(events[0]?.type, "snapshot");
+    assert.equal(events[0]?.todos?.completedCount, 1);
+    assert.equal(events[0]?.todos?.totalCount, 2);
+
+    const newEntryId = smA.appendCustomEntry(TODO_STATE_ENTRY_TYPE, {
+      action: "update",
+      params: {},
+      nextId: 4,
+      tasks: [
+        { id: 1, subject: "Task A1", status: "completed" },
+        { id: 2, subject: "Task A2", status: "completed" },
+        { id: 3, subject: "Removed task", status: "deleted" },
+      ],
+    });
+    listenerA?.({ type: "entry_appended", entry: smA.getEntry(newEntryId) });
+
+    assert.ok(events.some((e) => e.type === "todos_updated" && e.todos?.completedCount === 2 && e.todos?.totalCount === 2));
+
+    // Clearing all tasks hides the todo bar cleanly (todos: null)
+    const clearEntryId = smA.appendCustomEntry(TODO_STATE_ENTRY_TYPE, {
+      action: "clear",
+      params: {},
+      nextId: 4,
+      tasks: [],
+    });
+    listenerA?.({ type: "entry_appended", entry: smA.getEntry(clearEntryId) });
+    assert.equal(events[events.length - 1]?.type, "todos_updated");
+    assert.equal(events[events.length - 1]?.todos, null);
+
+    await liveA.dispose();
+  });
 });

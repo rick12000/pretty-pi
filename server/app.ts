@@ -32,6 +32,7 @@ import {
   getIdleRuntime,
   invalidateSessionFileCache,
   listAllSessions,
+  parseTodoStateFromBranch,
   readNoCommandGateFlag,
   readNoWebAccessFlag,
   readSingleSessionSummary,
@@ -191,6 +192,7 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
       requestedLeafId,
       live?.getRoundDurationsMap(),
     );
+    const todos = parseTodoStateFromBranch(manager, requestedLeafId);
     const liveStatus = runtime.getRuntimeStatus(sessionId);
     const isEphemeral = Boolean(live?.ephemeral);
     const noWebAccess = live && !staleOnDisk ? live.noWebAccess : readNoWebAccessFlag(manager);
@@ -229,6 +231,7 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
             pendingUiRequest: null,
             extensionWidgets: [],
             extensionHeader: null,
+            todos,
             notices: [],
             model: transcript.model,
             thinkingLevel: transcript.thinkingLevel,
@@ -253,6 +256,7 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
       model: effectiveModel,
       thinkingLevel: effectiveThinking,
       contextUsage: snapshot.contextUsage,
+      todos,
       projectTrust: getProjectTrustInfo(cwd),
       runtimeSnapshot: snapshot,
     };
