@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 2,
+  "tier": "tier-1-bundled",
+  "assets": [
+    {
+      "name": "Inter Variable Font",
+      "sourcePackage": "@fontsource-variable/inter@5.3.2",
+      "category": "font",
+      "license": "OFL-1.1",
+      "copyright": "Copyright 2016 The Inter Project Authors (https://github.com/rsms/inter)",
+      "licenseFile": "notices/assets/OFL-1.1-inter.LICENSE.txt"
+    },
+    {
+      "name": "JetBrains Mono Variable Font",
+      "sourcePackage": "@fontsource-variable/jetbrains-mono@5.3.1",
+      "category": "font",
+      "license": "OFL-1.1",
+      "copyright": "Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono)",
+      "licenseFile": "notices/assets/OFL-1.1-jetbrains-mono.LICENSE.txt"
+    },
+    {
+      "name": "KaTeX Math Web Fonts (AMS, Main, Math, Caligraphic, Fraktur, SansSerif, Script, Size1-4, Typewriter)",
+      "sourcePackage": "katex@0.19.5",
+      "category": "font",
+      "license": "OFL-1.1",
+      "copyright": "Khan Academy, American Mathematical Society, and Design Science, Inc.",
+      "licenseFile": "notices/assets/OFL-1.1-katex-fonts.LICENSE.txt"
+    },
+    {
+      "name": "Lucide Icons (with portions from Feather Icons)",
+      "sourcePackage": "lucide-react@0.511.0",
+      "category": "icons",
+      "license": "ISC (portions MIT)",
+      "copyright": "Copyright (c) Lucide Contributors 2022; portions Cole Bemis 2013-2022 (Feather, MIT)",
+      "licenseFile": "notices/assets/ISC-lucide-react.LICENSE.txt"
+    },
+    {
+      "name": "Pretty Pi Brand Logos, Favicons & Wire Mascot Sprite Atlas",
+      "sourceFiles": [
+        "src/assets/logo-full.png",
+        "src/assets/logo-icon.png",
+        "src/assets/logo-icon-dark.png",
+        "public/favicon-32.png",
+        "public/favicon-192.png",
+        "public/favicon-v2.ico",
+        "src/pet/assets/wire.png"
+      ],
+      "category": "media-first-party",
+      "license": "MIT",
+      "copyright": "Copyright (c) 2026 Riccardo Doyle",
+      "licenseFile": "LICENSE"
+    }
+  ]
+}

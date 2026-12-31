@@ -21,14 +21,16 @@ Non-loopback providers declared in `models.json` are automatically ignored by Pr
 
 ## Development Mode
 
-Clone the repository, install dependencies, and start the dev runner:
+Clone the repository, install exact locked dependencies with `npm ci`, and start the dev runner:
 
 ```bash
 git clone https://github.com/rick12000/pretty-pi.git
 cd pretty-pi
-npm install
+npm ci
 npm run dev
 ```
+
+Using `npm ci` guarantees reproducible builds tied to the exact dependency versions pinned in `package.json` and `package-lock.json` (and reflected in `notices/NOTICE.txt`).
 
 `npm run dev` launches two cooperating local processes via `scripts/dev.mjs`:
 
@@ -39,9 +41,10 @@ Open `http://127.0.0.1:5173` in your browser.
 
 ## Production Build
 
-For day-to-day local use, build both the React client (`dist/`) and the Node server (`dist-server/`) once and run a single server process:
+For day-to-day local use, install locked dependencies (`npm ci`), build both the React client (`dist/`) and the Node server (`dist-server/`) once, and run a single server process:
 
 ```bash
+npm ci
 npm run build
 npm start
 ```
@@ -55,6 +58,8 @@ Run typechecking and the automated test suite whenever you modify the workspace:
 ```bash
 npm run typecheck
 npm test
+npm run deps:verify-pins
+npm run licenses:check
 ```
 
 The test suite verifies loopback-only model filtering, DNS rebinding and CSRF guards, safe image MIME checks, session forking, Queue/Steer deduplication, streaming delta parity, bounded cancellation, external CLI sync, and live model/thinking updates.

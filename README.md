@@ -39,7 +39,7 @@ Pretty Pi replaces the terminal interface without replacing the Pi harness. Buil
 ```bash
 git clone https://github.com/rick12000/pretty-pi.git
 cd pretty-pi
-npm install
+npm ci
 
 # Development (backend on 127.0.0.1:31415 + Vite dev client on 127.0.0.1:5173)
 npm run dev
@@ -49,15 +49,21 @@ npm run build
 npm start
 ```
 
-Override the backend port anytime with `PRETTY_PI_PORT`.
+Always use `npm ci` so the build installs the exact dependency versions locked in `package-lock.json` and audited in [`notices/NOTICE.txt`](notices/NOTICE.txt). Override the backend port anytime with `PRETTY_PI_PORT`.
 
 ## Verification
 
 ```bash
-npm run typecheck   # Frontend & backend TypeScript checks
-npm test            # Security, model catalog, sync, streaming & fork tests
-npm audit           # Dependency vulnerability check
+npm run typecheck         # Frontend & backend TypeScript checks
+npm test                  # Security, model catalog, sync, streaming & fork tests
+npm run deps:verify-pins  # Verify exact pinned dependency versions
+npm run licenses:check    # Verify license compatibility & notice parity
+npm audit                 # Dependency vulnerability check
 ```
+
+## License & Third-Party Notices
+
+Pretty Pi is licensed under the **[MIT License](LICENSE)**. Complete third-party license disclosures for both bundled and referenced components live in [`notices/NOTICE.txt`](notices/NOTICE.txt), and reproducible dependency/license update scripts are documented in [`dependency-management/README.md`](dependency-management/README.md).
 
 ## Documentation
 

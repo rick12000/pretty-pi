@@ -1,0 +1,328 @@
+{
+  "schemaVersion": 2,
+  "pythonVersion": "3.14.10",
+  "packageCount": 32,
+  "licensesFile": "notices/python-docs/LICENSES.txt",
+  "packages": [
+    {
+      "name": "alabaster",
+      "version": "1.0.0",
+      "direct": false,
+      "license": "BSD License",
+      "author": null,
+      "url": "https://alabaster.readthedocs.io/en/latest/changelog.html",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "babel",
+      "version": "2.19.0",
+      "direct": false,
+      "license": "BSD-3-Clause",
+      "author": "Armin Ronacher <armin.ronacher@active-4.com>",
+      "url": "https://babel.pocoo.org/",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "certifi",
+      "version": "2026.11.20",
+      "direct": true,
+      "license": "Mozilla Public License 2.0 (MPL 2.0)",
+      "author": "Kenneth Reitz",
+      "url": "https://github.com/certifi/python-certifi",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "charset-normalizer",
+      "version": "3.5.3",
+      "direct": false,
+      "license": "MIT",
+      "author": "\"Ahmed R. TAHRI\" <tahri.ahmed@proton.me>",
+      "url": "https://github.com/jawah/charset_normalizer/blob/master/CHANGELOG.md",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "colorama",
+      "version": "0.4.6",
+      "direct": false,
+      "license": "BSD License",
+      "author": "Jonathan Hartley <tartley@tartley.com>",
+      "url": "https://github.com/tartley/colorama",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "docutils",
+      "version": "0.23.2",
+      "direct": false,
+      "license": "Public Domain ; BSD License ; GNU General Public License (GPL)",
+      "author": "David Goodger <goodger@python.org>",
+      "url": "https://docutils.sourceforge.io/HISTORY.html",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "idna",
+      "version": "3.22",
+      "direct": false,
+      "license": "BSD-3-Clause",
+      "author": "Kim Davies <kim+pypi@gumleaf.org>",
+      "url": "https://github.com/kjd/idna/blob/master/HISTORY.md",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "imagesize",
+      "version": "2.0.2",
+      "direct": false,
+      "license": "MIT",
+      "author": "Yoshiki Shibukawa <yoshiki@shibu.jp>",
+      "url": "https://github.com/shibukawa/imagesize_py",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "Jinja2",
+      "version": "3.1.6",
+      "direct": false,
+      "license": "BSD License",
+      "author": null,
+      "url": "https://jinja.palletsprojects.com/changes/",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "markdown-it-py",
+      "version": "4.4.0",
+      "direct": false,
+      "license": "MIT License",
+      "author": "Chris Sewell <chrisj_sewell@hotmail.com>",
+      "url": "https://markdown-it-py.readthedocs.io",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "MarkupSafe",
+      "version": "3.0.4",
+      "direct": false,
+      "license": "BSD-3-Clause",
+      "author": null,
+      "url": "https://palletsprojects.com/donate",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "mdit-py-plugins",
+      "version": "0.8.0",
+      "direct": false,
+      "license": "MIT License",
+      "author": "Chris Sewell <chrisj_sewell@hotmail.com>",
+      "url": "https://mdit-py-plugins.readthedocs.io",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "mdurl",
+      "version": "0.1.2",
+      "direct": false,
+      "license": "MIT License",
+      "author": "Taneli Hukkinen <hukkin@users.noreply.github.com>",
+      "url": "https://github.com/executablebooks/mdurl",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "myst-parser",
+      "version": "5.2.1",
+      "direct": true,
+      "license": "MIT License",
+      "author": "Chris Sewell <chrisj_sewell@hotmail.com>",
+      "url": "https://myst-parser.readthedocs.io",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "packaging",
+      "version": "26.4",
+      "direct": false,
+      "license": "Apache-2.0 OR BSD-2-Clause",
+      "author": "Donald Stufft <donald@stufft.io>",
+      "url": "https://packaging.pypa.io/",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "Pygments",
+      "version": "2.21.1",
+      "direct": false,
+      "license": "BSD-2-Clause",
+      "author": "Georg Brandl <georg@python.org>",
+      "url": "https://pygments.org",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "PyYAML",
+      "version": "6.0.5",
+      "direct": false,
+      "license": "MIT License",
+      "author": "Kirill Simonov",
+      "url": "https://pyyaml.org/",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "requests",
+      "version": "2.34.2",
+      "direct": false,
+      "license": "Apache Software License",
+      "author": "Kenneth Reitz <me@kennethreitz.org>",
+      "url": "https://requests.readthedocs.io",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "roman-numerals",
+      "version": "4.1.0",
+      "direct": false,
+      "license": "0BSD OR CC0-1.0",
+      "author": "Adam Turner",
+      "url": "https://github.com/AA-Turner/roman-numerals/blob/master/CHANGES.rst",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "snowballstemmer",
+      "version": "3.2.1",
+      "direct": false,
+      "license": "BSD-3-Clause",
+      "author": "Snowball Developers",
+      "url": "https://github.com/snowballstem/snowball",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "Sphinx",
+      "version": "9.2.0",
+      "direct": true,
+      "license": "BSD-2-Clause",
+      "author": "Adam Turner <aa-turner@users.noreply.github.com>, Georg Brandl <georg@python.org>",
+      "url": "https://www.sphinx-doc.org/en/master/changes.html",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "sphinx-copybutton",
+      "version": "0.5.2",
+      "direct": true,
+      "license": "MIT License",
+      "author": "Executable Book Project",
+      "url": "https://github.com/executablebooks/sphinx-copybutton",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "sphinx_rtd_theme",
+      "version": "3.1.1",
+      "direct": true,
+      "license": "MIT License",
+      "author": "Dave Snider, Read the Docs, Inc. & contributors",
+      "url": "https://github.com/readthedocs/sphinx_rtd_theme",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "sphinxcontrib-applehelp",
+      "version": "2.0.0",
+      "direct": false,
+      "license": "BSD License",
+      "author": "Georg Brandl <georg@python.org>",
+      "url": "https://github.com/sphinx-doc/sphinxcontrib-applehelp/blob/master/CHANGES.rst",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": false
+    },
+    {
+      "name": "sphinxcontrib-devhelp",
+      "version": "2.0.0",
+      "direct": false,
+      "license": "BSD License",
+      "author": "Georg Brandl <georg@python.org>",
+      "url": "https://github.com/sphinx-doc/sphinxcontrib-devhelp/blob/master/CHANGES.rst",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": false
+    },
+    {
+      "name": "sphinxcontrib-htmlhelp",
+      "version": "2.1.0",
+      "direct": false,
+      "license": "BSD License",
+      "author": "Georg Brandl <georg@python.org>",
+      "url": "https://github.com/sphinx-doc/sphinxcontrib-htmlhelp/blob/master/CHANGES.rst",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": false
+    },
+    {
+      "name": "sphinxcontrib-jquery",
+      "version": "4.1",
+      "direct": false,
+      "license": "BSD License",
+      "author": "Adam Turner",
+      "url": "https://github.com/sphinx-contrib/jquery/",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": false
+    },
+    {
+      "name": "sphinxcontrib-jsmath",
+      "version": "2.0.0",
+      "direct": false,
+      "license": "BSD License",
+      "author": "Georg Brandl <georg@python.org>",
+      "url": "https://github.com/sphinx-doc/sphinxcontrib-jsmath/blob/master/CHANGES.rst",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "sphinxcontrib-mermaid",
+      "version": "2.1.1",
+      "direct": true,
+      "license": "BSD-2-Clause",
+      "author": "Mart\u00edn Gait\u00e1n <gaitan@gmail.com>",
+      "url": "https://github.com/mgaitan/sphinxcontrib-mermaid",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    },
+    {
+      "name": "sphinxcontrib-qthelp",
+      "version": "2.0.0",
+      "direct": false,
+      "license": "BSD License",
+      "author": "Georg Brandl <georg@python.org>",
+      "url": "https://github.com/sphinx-doc/sphinxcontrib-qthelp/blob/master/CHANGES.rst",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": false
+    },
+    {
+      "name": "sphinxcontrib-serializinghtml",
+      "version": "2.0.0",
+      "direct": false,
+      "license": "BSD License",
+      "author": "Georg Brandl <georg@python.org>",
+      "url": "https://github.com/sphinx-doc/sphinxcontrib-serializinghtml/blob/master/CHANGES.rst",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": false
+    },
+    {
+      "name": "urllib3",
+      "version": "2.8.1",
+      "direct": false,
+      "license": "MIT",
+      "author": "Andrey Petrov <andrey.petrov@shazow.net>",
+      "url": "https://github.com/urllib3/urllib3/blob/main/CHANGES.rst",
+      "licenseFile": "notices/python-docs/LICENSES.txt",
+      "hasVerbatimLicense": true
+    }
+  ]
+}
