@@ -3,6 +3,7 @@ import path from "node:path";
 import {
   getAgentDir,
   type createAgentSessionServices,
+  type LoadExtensionsResult,
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import type { HarnessCapabilities } from "../shared/contracts.js";
@@ -103,25 +104,31 @@ export function detectHarnessCapabilities(agentDir = getAgentDir()): HarnessCapa
   };
 }
 
-const COMMAND_GATE_PATTERN = /[/\\]command-gate\.(ts|js|mjs)$/i;
+const COMMAND_GATE_FILE_PATTERN = /[/\\]command-gate\.(ts|js|mjs)$/i;
+const COMMAND_GATE_DIR_PATTERN = /[/\\]command-gate[/\\]/i;
 
 /**
- * Excludes the optional `command-gate` extension from a single session's
- * resourceLoader without mutating `process.env.PI_COMMAND_GATE` (which would
- * otherwise disable command policing for every other session in this server).
+ * Matches both single-file (`command-gate.ts|.js|.mjs`) and directory-based
+ * (`command-gate/index.ts`, `command-gate/dist/...`) extension layouts so
+ * detection and per-session exclusion stay consistent.
  */
-export function disableCommandGateForSession(
-  services: Awaited<ReturnType<typeof createAgentSessionServices>>,
-): void {
-  const loader = services.resourceLoader;
-  const origGetExtensions = loader.getExtensions.bind(loader);
-  loader.getExtensions = () => {
-    const res = origGetExtensions();
-    return {
-      ...res,
-      extensions: res.extensions.filter((ext) => !COMMAND_GATE_PATTERN.test(ext.path)),
-    };
-  };
+export function isCommandGateExtensionPath(extPath: string): boolean {
+  return COMMAND_GATE_FILE_PATTERN.test(extPath) || COMMAND_GATE_DIR_PATTERN.test(extPath);
+}
+
+/**
+ * `DefaultResourceLoader` `extensionsOverride` hook that removes the optional
+ * `command-gate` extension for a single session before `createAgentSessionServices`
+ * processes extension provider/virtual-model/flag registrations — without
+ * mutating `process.env.PI_COMMAND_GATE`.
+ */
+export function createCommandGateExtensionsOverride(): (
+  base: LoadExtensionsResult,
+) => LoadExtensionsResult {
+  return (base) => ({
+    ...base,
+    extensions: base.extensions.filter((ext) => !isCommandGateExtensionPath(ext.path)),
+  });
 }
 
 /**

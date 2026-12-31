@@ -18,6 +18,7 @@ import type {
 } from "@shared/contracts";
 import { applyAssistantDelta } from "@shared/streaming-reducer";
 import { api } from "../api";
+import type { SessionStreamSubscription } from "./useWorkspaceSync";
 
 const IDLE_STATUS: SessionRuntimeStatus = {
   state: "idle",
@@ -55,8 +56,14 @@ export interface ActiveSessionState {
     thinkingLevel?: ThinkingLevel;
   }) => void;
   dismissNotice: (id: string) => void;
-  addOptimisticUserMessage: (text: string, images?: ImageAttachmentInput[]) => string;
-  removeOptimisticUserMessage: (optimisticId: string) => void;
+  addOptimisticUserMessage: (
+    text: string,
+    images?: ImageAttachmentInput[],
+  ) => { id: string; prevRuntime: SessionRuntimeStatus };
+  removeOptimisticUserMessage: (
+    optimisticId: string,
+    restoreRuntime?: SessionRuntimeStatus,
+  ) => void;
 }
 
 const sessionDetailCache = new Map<string, SessionDetailResponse>();
@@ -95,6 +102,7 @@ export function evictSessionDetail(id: string): void {
 
 export function useSessionSync(
   sessionId: string | null,
+  sessionStream: SessionStreamSubscription,
   onSessionReplaced?: (newSessionId: string) => void,
 ): ActiveSessionState {
   const [detail, setDetail] = useState<SessionDetailResponse | null>(null);
@@ -201,7 +209,10 @@ export function useSessionSync(
   }, []);
 
   const addOptimisticUserMessage = useCallback(
-    (text: string, images?: ImageAttachmentInput[]): string => {
+    (
+      text: string,
+      images?: ImageAttachmentInput[],
+    ): { id: string; prevRuntime: SessionRuntimeStatus } => {
       const id = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
       const content: DisplayContentBlock[] = [];
       if (text) content.push({ type: "text", text });
@@ -214,20 +225,27 @@ export function useSessionSync(
         timestamp: Date.now(),
         content,
       };
+      const prevRuntime = runtime;
       setMessages((prev) => [...prev, msg]);
       setRuntime((prev) =>
         prev.state === "idle" || prev.state === "error"
           ? { ...prev, state: "running", startedAt: Date.now(), lastError: undefined }
           : prev,
       );
-      return id;
+      return { id, prevRuntime };
+    },
+    [runtime],
+  );
+
+  const removeOptimisticUserMessage = useCallback(
+    (optimisticId: string, restoreRuntime?: SessionRuntimeStatus) => {
+      setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
+      if (restoreRuntime) {
+        setRuntime(restoreRuntime);
+      }
     },
     [],
   );
-
-  const removeOptimisticUserMessage = useCallback((optimisticId: string) => {
-    setMessages((prev) => prev.filter((m) => m.id !== optimisticId));
-  }, []);
 
   useEffect(() => {
     if (!sessionId) {
@@ -302,12 +320,9 @@ export function useSessionSync(
         if (!cancelled) setLoading(false);
       });
 
-    const es = new EventSource(`/api/sessions/${encodeURIComponent(sessionId)}/events`);
-    es.onmessage = (ev) => {
+    const handleStreamEvent = (event: SessionStreamEvent) => {
       if (cancelled) return;
-      try {
-        const event = JSON.parse(ev.data) as SessionStreamEvent;
-        switch (event.type) {
+      switch (event.type) {
           case "snapshot": {
             sseSnapshotReceived = true;
             const s = event.snapshot;
@@ -486,16 +501,21 @@ export function useSessionSync(
             onReplacedRef.current?.(event.newSessionId);
             break;
         }
-      } catch {
-        // ignore malformed SSE event
-      }
     };
+
+    const unregisterStream = sessionStream.register(
+      sessionId,
+      handleStreamEvent,
+      (message) => {
+        if (!cancelled) setError(message);
+      },
+    );
 
     return () => {
       cancelled = true;
-      es.close();
+      unregisterStream();
     };
-  }, [sessionId, applyDetail, reloadTranscript]);
+  }, [sessionId, sessionStream, applyDetail, reloadTranscript]);
 
   return {
     detail,

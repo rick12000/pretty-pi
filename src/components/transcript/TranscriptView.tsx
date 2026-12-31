@@ -128,23 +128,38 @@ export const TranscriptView = memo(function TranscriptView({
     if (el) el.scrollTop = el.scrollHeight;
   }, [messages.length, streamingMessage, activeTools, loading, scrollContainerRef]);
 
+  const settledMessages = useMemo(
+    () => messages.filter((m) => m.role !== "toolResult"),
+    [messages],
+  );
+
   const renderedMessages = useMemo(() => {
-    const settled = messages.filter((m) => m.role !== "toolResult");
-    if (!streamingMessage || settled.some((m) => m.id === streamingMessage.id)) return settled;
-    return [...settled, streamingMessage];
-  }, [messages, streamingMessage]);
+    if (!streamingMessage || settledMessages.some((m) => m.id === streamingMessage.id)) {
+      return settledMessages;
+    }
+    return [...settledMessages, streamingMessage];
+  }, [settledMessages, streamingMessage]);
 
   const streamingId = streamingMessage?.id ?? null;
 
-  const renderedToolCallIds = useMemo(() => {
+  const settledToolCallIds = useMemo(() => {
     const ids = new Set<string>();
-    for (const m of renderedMessages) {
+    for (const m of settledMessages) {
       for (const b of m.content) {
         if (b.type === "toolCall" && b.toolCallId) ids.add(b.toolCallId);
       }
     }
     return ids;
-  }, [renderedMessages]);
+  }, [settledMessages]);
+
+  const renderedToolCallIds = useMemo(() => {
+    if (!streamingMessage) return settledToolCallIds;
+    const ids = new Set<string>(settledToolCallIds);
+    for (const b of streamingMessage.content) {
+      if (b.type === "toolCall" && b.toolCallId) ids.add(b.toolCallId);
+    }
+    return ids;
+  }, [settledToolCallIds, streamingMessage]);
 
   const roundEndMetaById = useMemo(() => {
     const map = new Map<string, { copyText: string; durationMs?: number }>();
@@ -163,7 +178,7 @@ export const TranscriptView = memo(function TranscriptView({
       map.set(lastAsst.id, { copyText: roundTexts.join("\n\n"), durationMs });
     };
 
-    for (const msg of renderedMessages) {
+    for (const msg of settledMessages) {
       if (msg.role === "user") {
         finalizeRound();
         lastAsst = null;
@@ -175,9 +190,9 @@ export const TranscriptView = memo(function TranscriptView({
         lastAsst = msg;
       }
     }
-    if (!isRunning) finalizeRound();
+    if (!isRunning && !streamingId) finalizeRound();
     return map;
-  }, [renderedMessages, isRunning, streamingId]);
+  }, [settledMessages, isRunning, streamingId]);
 
   return (
     <div className="relative flex-1 min-h-0 flex flex-col">
@@ -226,43 +241,49 @@ export const TranscriptView = memo(function TranscriptView({
               </p>
             </div>
           ) : (
-            <div className="space-y-1">
-              {renderedMessages.map((msg) => {
-                if (msg.role === "user") {
-                  return (
-                    <UserMessageRow
-                      key={msg.id}
-                      msg={msg}
-                      isRunning={isRunning}
-                      ephemeral={ephemeral}
-                      onRegisterEl={registerTurnEl}
-                      onOpenLightbox={setLightboxSrc}
-                      onEditMessage={onEditMessage}
-                      onForkFromMessage={onForkFromMessage}
-                      onSwitchBranch={onSwitchBranch}
-                    />
-                  );
-                }
+            <div key={sessionId ?? "__new__"} className="space-y-1">
+              {(() => {
+                let turnIdx = 0;
+                let asstInTurn = 0;
+                return renderedMessages.map((msg) => {
+                  if (msg.role === "user") {
+                    turnIdx++;
+                    asstInTurn = 0;
+                    return (
+                      <UserMessageRow
+                        key={msg.id}
+                        msg={msg}
+                        isRunning={isRunning}
+                        ephemeral={ephemeral}
+                        onRegisterEl={registerTurnEl}
+                        onOpenLightbox={setLightboxSrc}
+                        onEditMessage={onEditMessage}
+                        onForkFromMessage={onForkFromMessage}
+                        onSwitchBranch={onSwitchBranch}
+                      />
+                    );
+                  }
 
-                if (msg.role === "assistant") {
-                  const roundMeta = roundEndMetaById.get(msg.id);
-                  return (
-                    <AssistantMessageRow
-                      key={msg.id}
-                      msg={msg}
-                      isLive={msg.id === streamingId}
-                      sessionRunning={isRunning}
-                      ephemeral={ephemeral}
-                      roundEndCopyText={roundMeta?.copyText}
-                      roundDurationMs={roundMeta?.durationMs}
-                      showRoundFooter={Boolean(roundMeta)}
-                      toolResultsById={toolResultsById}
-                      activeToolsById={activeToolsById}
-                      onOpenLightbox={setLightboxSrc}
-                      onForkAtResponse={onForkAtResponse}
-                    />
-                  );
-                }
+                  if (msg.role === "assistant") {
+                    const asstKey = `asst-${turnIdx}-${asstInTurn++}`;
+                    const roundMeta = roundEndMetaById.get(msg.id);
+                    return (
+                      <AssistantMessageRow
+                        key={asstKey}
+                        msg={msg}
+                        isLive={msg.id === streamingId}
+                        sessionRunning={isRunning}
+                        ephemeral={ephemeral}
+                        roundEndCopyText={roundMeta?.copyText}
+                        roundDurationMs={roundMeta?.durationMs}
+                        showRoundFooter={Boolean(roundMeta)}
+                        toolResultsById={toolResultsById}
+                        activeToolsById={activeToolsById}
+                        onOpenLightbox={setLightboxSrc}
+                        onForkAtResponse={onForkAtResponse}
+                      />
+                    );
+                  }
 
                 if (msg.role === "bashExecution") {
                   return (
@@ -355,7 +376,8 @@ export const TranscriptView = memo(function TranscriptView({
                 }
 
                 return null;
-              })}
+                });
+              })()}
 
               {isRunning && !streamingMessage && activeTools.length === 0 && (
                 <div className="py-3 flex items-center gap-2 text-xs text-[var(--text-muted)]">

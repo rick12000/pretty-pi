@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import type { AppSettings, RunningSendBehavior, ThemePreference } from "../shared/contracts.js";
+import { assertSafeDirectoryPath } from "./security.js";
 
 interface PersistedUiState {
   settings: AppSettings;
@@ -146,18 +147,35 @@ function writeUiState(state: PersistedUiState, agentDir = getAgentDir()): void {
   }
 }
 
+function cloneUiState(state: PersistedUiState): PersistedUiState {
+  return {
+    settings: {
+      ...state.settings,
+      favoriteModels: [...state.settings.favoriteModels],
+    },
+    archivedSessionIds: [...state.archivedSessionIds],
+    recentWorkspaces: [...state.recentWorkspaces],
+    roundDurations: { ...state.roundDurations },
+  };
+}
+
 export function getAppSettings(agentDir = getAgentDir()): AppSettings {
-  return readUiState(agentDir).settings;
+  const s = readUiState(agentDir).settings;
+  return { ...s, favoriteModels: [...s.favoriteModels] };
 }
 
 export function updateAppSettings(
   patch: Partial<AppSettings>,
   agentDir = getAgentDir(),
 ): AppSettings {
-  const state = readUiState(agentDir);
-  state.settings = sanitizeSettings({ ...state.settings, ...patch });
+  const safePatch =
+    patch.defaultCwd !== undefined && typeof patch.defaultCwd === "string" && patch.defaultCwd.trim()
+      ? { ...patch, defaultCwd: assertSafeDirectoryPath(patch.defaultCwd.trim()) }
+      : patch;
+  const state = cloneUiState(readUiState(agentDir));
+  state.settings = sanitizeSettings({ ...state.settings, ...safePatch });
   writeUiState(state, agentDir);
-  return state.settings;
+  return { ...state.settings, favoriteModels: [...state.settings.favoriteModels] };
 }
 
 export function getArchivedSessionIds(agentDir = getAgentDir()): Set<string> {
@@ -169,7 +187,7 @@ export function setSessionArchived(
   archived: boolean,
   agentDir = getAgentDir(),
 ): boolean {
-  const state = readUiState(agentDir);
+  const state = cloneUiState(readUiState(agentDir));
   const set = new Set(state.archivedSessionIds);
   if (archived) set.add(sessionId);
   else set.delete(sessionId);
@@ -179,19 +197,20 @@ export function setSessionArchived(
 }
 
 export function removeArchivedSessionId(sessionId: string, agentDir = getAgentDir()): void {
-  const state = readUiState(agentDir);
-  if (!state.archivedSessionIds.includes(sessionId)) return;
+  const current = readUiState(agentDir);
+  if (!current.archivedSessionIds.includes(sessionId)) return;
+  const state = cloneUiState(current);
   state.archivedSessionIds = state.archivedSessionIds.filter((id) => id !== sessionId);
   writeUiState(state, agentDir);
 }
 
 export function getRecentWorkspaces(agentDir = getAgentDir()): string[] {
-  return readUiState(agentDir).recentWorkspaces;
+  return [...readUiState(agentDir).recentWorkspaces];
 }
 
 export function recordRecentWorkspace(cwd: string, agentDir = getAgentDir()): void {
   if (!cwd) return;
-  const state = readUiState(agentDir);
+  const state = cloneUiState(readUiState(agentDir));
   const next = [cwd, ...state.recentWorkspaces.filter((p) => p.toLowerCase() !== cwd.toLowerCase())].slice(0, 12);
   state.recentWorkspaces = next;
   writeUiState(state, agentDir);
@@ -207,7 +226,7 @@ export function saveRoundDuration(
   agentDir = getAgentDir(),
 ): void {
   if (!entryId || !Number.isFinite(durationMs) || durationMs < 0) return;
-  const state = readUiState(agentDir);
+  const state = cloneUiState(readUiState(agentDir));
   state.roundDurations[entryId] = Math.round(durationMs);
   const keys = Object.keys(state.roundDurations);
   if (keys.length > MAX_ROUND_DURATIONS) {

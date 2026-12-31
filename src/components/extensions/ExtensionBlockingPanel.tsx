@@ -65,6 +65,34 @@ export function ExtensionBlockingPanel({
   const customBoxRef = useRef<HTMLDivElement | null>(null);
   const onCustomResizeRef = useRef(onCustomResize);
   onCustomResizeRef.current = onCustomResize;
+  const inputQueueRef = useRef<{ requestId: string; pending: string[]; inflight: boolean }>({
+    requestId: "",
+    pending: [],
+    inflight: false,
+  });
+
+  const enqueueCustomInput = (requestId: string, inputs: string[]) => {
+    const q = inputQueueRef.current;
+    if (q.requestId !== requestId) {
+      q.requestId = requestId;
+      q.pending = [];
+      q.inflight = false;
+    }
+    q.pending.push(...inputs);
+    if (q.inflight) return;
+    const drain = async () => {
+      q.inflight = true;
+      try {
+        while (q.pending.length > 0 && q.requestId === requestId) {
+          const batch = q.pending.splice(0, q.pending.length);
+          await onCustomInput(requestId, batch);
+        }
+      } finally {
+        if (q.requestId === requestId) q.inflight = false;
+      }
+    };
+    void drain();
+  };
 
   useEffect(() => {
     if (request.method === "editor") setInputValue(request.prefill ?? "");
@@ -245,7 +273,7 @@ export function ExtensionBlockingPanel({
         if (!seq) return;
         e.preventDefault();
         e.stopPropagation();
-        void onCustomInput(request.id, [seq]);
+        enqueueCustomInput(request.id, [seq]);
       }}
       className="mb-3 rounded-xl border border-[var(--steer)]/50 bg-[var(--bg-code)] overflow-hidden shadow-lg focus:outline-none focus:ring-2 focus:ring-[var(--steer)]/50"
     >
@@ -259,14 +287,14 @@ export function ExtensionBlockingPanel({
             <>
               <button
                 type="button"
-                onClick={() => void onCustomInput(request.id, ["\r"])}
+                onClick={() => enqueueCustomInput(request.id, ["\r"])}
                 className="px-2 py-0.5 rounded bg-[var(--success)] text-white text-[11px] font-medium hover:opacity-90"
               >
                 Allow (Enter)
               </button>
               <button
                 type="button"
-                onClick={() => void onCustomInput(request.id, ["n"])}
+                onClick={() => enqueueCustomInput(request.id, ["n"])}
                 className="px-2 py-0.5 rounded bg-[var(--danger)] text-white text-[11px] font-medium hover:opacity-90"
               >
                 Reject (n)
@@ -275,7 +303,7 @@ export function ExtensionBlockingPanel({
           )}
           <button
             type="button"
-            onClick={() => void onCustomInput(request.id, ["\x1b"])}
+            onClick={() => enqueueCustomInput(request.id, ["\x1b"])}
             className="px-2 py-0.5 rounded bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           >
             Esc

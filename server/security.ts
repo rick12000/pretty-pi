@@ -7,6 +7,7 @@ import {
   ProjectTrustStore,
 } from "@earendil-works/pi-coding-agent";
 import type { ProjectTrustInfo } from "../shared/contracts.js";
+import { RuntimeError } from "./errors.js";
 export { isSafeRasterImageMimeType, SAFE_RASTER_IMAGE_MIMES } from "../shared/content.js";
 
 export const LOOPBACK_HOST = "127.0.0.1";
@@ -185,6 +186,27 @@ export function hasWindowsStreamSegment(target: string): boolean {
   const withoutPrefix = target.replace(/^[\\/]{2}[?.][\\/]/, "");
   const afterDrive = /^[a-zA-Z]:/.test(withoutPrefix) ? withoutPrefix.slice(2) : withoutPrefix;
   return afterDrive.includes(":");
+}
+
+/**
+ * Validates and resolves a directory path before any filesystem call so
+ * Windows UNC/device paths, NTFS alternate data streams, and null bytes can
+ * never trigger outbound SMB/WebDAV I/O.
+ */
+export function assertSafeDirectoryPath(rawPath: string): string {
+  if (
+    !rawPath ||
+    rawPath.includes("\0") ||
+    isWindowsUncOrDevicePath(rawPath) ||
+    hasWindowsStreamSegment(rawPath)
+  ) {
+    throw new RuntimeError("Invalid workspace directory path.", 400);
+  }
+  const resolved = path.resolve(rawPath);
+  if (isWindowsUncOrDevicePath(resolved) || hasWindowsStreamSegment(resolved)) {
+    throw new RuntimeError("Invalid workspace directory path.", 400);
+  }
+  return resolved;
 }
 
 export function isPathWithinRoot(target: string, root: string): boolean {

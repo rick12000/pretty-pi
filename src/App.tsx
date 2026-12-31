@@ -105,8 +105,10 @@ export function App() {
   const hasInitializedSelectionRef = useRef(false);
   const knownSessionIdsRef = useRef<Set<string>>(new Set());
   const activeEphemeralIdRef = useRef<string | null>(null);
+  const activeSessionIdRef = useRef<string | null>(activeSessionId);
+  activeSessionIdRef.current = activeSessionId;
 
-  const sessionState = useSessionSync(activeSessionId, (newSessionId) => {
+  const sessionState = useSessionSync(activeSessionId, workspace.sessionStream, (newSessionId) => {
     if (activeEphemeralIdRef.current) {
       activeEphemeralIdRef.current = newSessionId;
       setEphemeralSessionId(newSessionId);
@@ -279,7 +281,11 @@ export function App() {
   }, []);
 
   const handleSend = useCallback(
-    async (text: string, images: ImageAttachmentInput[], behavior: RunningSendBehavior) => {
+    async (
+      text: string,
+      images: ImageAttachmentInput[],
+      behavior: RunningSendBehavior,
+    ): Promise<"sent" | "restore" | "switched"> => {
       setUiError(null);
       setPetSendNonce((n) => n + 1);
       const isCurrentlyRunning = isSessionActive(sessionState.runtime);
@@ -287,25 +293,32 @@ export function App() {
       const shouldShowOptimistic =
         !isCurrentlyRunning && !trimmed.startsWith("/") && !trimmed.startsWith("!");
 
+      const originSessionId = activeSessionId;
       let targetId = activeSessionId;
       let createdFresh = false;
-      let optimisticId: string | null = null;
+      let optimistic: { id: string; prevRuntime: typeof sessionState.runtime } | null = null;
 
       if (!targetId) {
         const targetCwd = newSessionCwd || workspace.settings?.defaultCwd || "";
         const isEphemeral = draftEphemeral;
-        const created = await api.createSession({
-          cwd: targetCwd,
-          ...(pendingModel ? { model: pendingModel } : {}),
-          ...(pendingThinking ? { thinkingLevel: pendingThinking } : {}),
-          ...(isEphemeral ? { ephemeral: true } : {}),
-          ...(workspace.capabilities?.webAccessControl.available
-            ? { noWebAccess: draftNoWebAccess }
-            : {}),
-          ...(workspace.capabilities?.commandGate.available
-            ? { noCommandGate: draftNoCommandGate }
-            : {}),
-        });
+        let created: Awaited<ReturnType<typeof api.createSession>>;
+        try {
+          created = await api.createSession({
+            cwd: targetCwd,
+            ...(pendingModel ? { model: pendingModel } : {}),
+            ...(pendingThinking ? { thinkingLevel: pendingThinking } : {}),
+            ...(isEphemeral ? { ephemeral: true } : {}),
+            ...(workspace.capabilities?.webAccessControl.available
+              ? { noWebAccess: draftNoWebAccess }
+              : {}),
+            ...(workspace.capabilities?.commandGate.available
+              ? { noCommandGate: draftNoCommandGate }
+              : {}),
+          });
+        } catch (err) {
+          setUiError(err instanceof Error ? err.message : String(err));
+          return activeSessionIdRef.current === originSessionId ? "restore" : "switched";
+        }
         targetId = created.session.id;
         createdFresh = true;
 
@@ -334,8 +347,8 @@ export function App() {
           for (const img of images) {
             content.push({ type: "image", data: img.data, mimeType: img.mimeType });
           }
-          optimisticId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-          seededMessages.push({ id: optimisticId, role: "user", timestamp: Date.now(), content });
+          const optId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+          seededMessages.push({ id: optId, role: "user", timestamp: Date.now(), content });
         }
 
         const seededDetail: SessionDetailResponse = {
@@ -358,9 +371,10 @@ export function App() {
           workspace.upsertSession(optimisticSummary);
           seedSessionDetail(targetId, seededDetail);
         }
+        activeSessionIdRef.current = targetId;
         setActiveSessionId(targetId);
       } else if (shouldShowOptimistic) {
-        optimisticId = sessionState.addOptimisticUserMessage(text, images);
+        optimistic = sessionState.addOptimisticUserMessage(text, images);
       }
 
       const requestId =
@@ -374,18 +388,26 @@ export function App() {
           behavior,
           requestId,
         });
+        return "sent";
       } catch (err) {
+        const stillOnTarget = activeSessionIdRef.current === targetId;
         if (createdFresh) {
           evictSessionDetail(targetId);
-          setEphemeralSessionId(null);
-          activeEphemeralIdRef.current = null;
-          setActiveSessionId(null);
+          if (stillOnTarget) {
+            setEphemeralSessionId(null);
+            activeEphemeralIdRef.current = null;
+            activeSessionIdRef.current = null;
+            setActiveSessionId(null);
+          }
           void api.deleteSession(targetId).finally(() => void workspace.refreshSessions());
-        } else if (optimisticId) {
-          sessionState.removeOptimisticUserMessage(optimisticId);
+          setUiError(err instanceof Error ? err.message : String(err));
+          return stillOnTarget ? "restore" : "switched";
+        }
+        if (optimistic) {
+          sessionState.removeOptimisticUserMessage(optimistic.id, optimistic.prevRuntime);
         }
         setUiError(err instanceof Error ? err.message : String(err));
-        throw err;
+        return stillOnTarget ? "restore" : "switched";
       }
     },
     [
@@ -447,15 +469,15 @@ export function App() {
     ? (sessionState.model ?? workspace.defaultModel)
     : (pendingModel ?? workspace.defaultModel);
 
-  const sessionTokens = useMemo<SessionTokenTotals>(() => {
+  const settledTokens = useMemo(() => {
     let input = 0;
     let output = 0;
     let cacheRead = 0;
     let cacheWrite = 0;
     let total = 0;
     const seen = new Set<string>();
-    const addMsg = (m: DisplayMessage) => {
-      if (m.role !== "assistant" || !m.usage || seen.has(m.id)) return;
+    for (const m of sessionState.messages) {
+      if (m.role !== "assistant" || !m.usage || seen.has(m.id)) continue;
       seen.add(m.id);
       input += m.usage.input || 0;
       output += m.usage.output || 0;
@@ -467,11 +489,27 @@ export function App() {
           (m.usage.output || 0) +
           (m.usage.cacheRead || 0) +
           (m.usage.cacheWrite || 0);
+    }
+    return { input, output, cacheRead, cacheWrite, total, seen };
+  }, [sessionState.messages]);
+
+  const sessionTokens = useMemo<SessionTokenTotals>(() => {
+    const live = sessionState.streamingMessage;
+    if (!live || live.role !== "assistant" || !live.usage || settledTokens.seen.has(live.id)) {
+      return settledTokens;
+    }
+    const u = live.usage;
+    return {
+      input: settledTokens.input + (u.input || 0),
+      output: settledTokens.output + (u.output || 0),
+      cacheRead: settledTokens.cacheRead + (u.cacheRead || 0),
+      cacheWrite: settledTokens.cacheWrite + (u.cacheWrite || 0),
+      total:
+        settledTokens.total +
+        (u.totalTokens ||
+          (u.input || 0) + (u.output || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0)),
     };
-    for (const m of sessionState.messages) addMsg(m);
-    if (sessionState.streamingMessage) addMsg(sessionState.streamingMessage);
-    return { input, output, cacheRead, cacheWrite, total };
-  }, [sessionState.messages, sessionState.streamingMessage]);
+  }, [settledTokens, sessionState.streamingMessage]);
 
   const effectiveContextUsage = useMemo<ContextUsageInfo | null>(() => {
     if (sessionState.contextUsage) return sessionState.contextUsage;
@@ -503,6 +541,26 @@ export function App() {
     () => <PetToggleButton enabled={petEnabled} onToggle={togglePet} />,
     [petEnabled, togglePet],
   );
+
+  if (workspace.tabLimitMessage) {
+    return (
+      <div className="h-full w-full flex items-center justify-center bg-[var(--bg-canvas)] text-[var(--text-primary)] p-6">
+        <div className="max-w-md w-full rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-6 text-center space-y-3">
+          <h1 className="text-base font-semibold tracking-tight m-0">Too many tabs open</h1>
+          <p className="text-xs leading-relaxed text-[var(--text-secondary)] m-0">
+            {workspace.tabLimitMessage}
+          </p>
+          <button
+            type="button"
+            onClick={() => window.location.reload()}
+            className="inline-flex items-center justify-center px-3.5 py-1.5 rounded-lg text-xs font-medium bg-[var(--accent)] text-white hover:bg-[var(--accent-hover)] transition-colors"
+          >
+            Retry
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="h-full w-full flex bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">

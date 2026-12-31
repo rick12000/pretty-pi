@@ -25,7 +25,7 @@ export class StreamCoalescer {
 
     if (!this.deltaWindowTimer) {
       this.emit({ type: "message_delta", messageId, delta });
-      this.deltaWindowTimer = setTimeout(() => this.endDeltaWindow(), MESSAGE_UPDATE_COALESCE_MS);
+      this.ensureDeltaTimer();
       return;
     }
 
@@ -43,11 +43,18 @@ export class StreamCoalescer {
           delta: this.pendingDelta.delta.delta + delta.delta,
         } as CoalesceableDelta,
       };
+      this.ensureDeltaTimer();
       return;
     }
 
     this.flushDelta();
     this.pendingDelta = { messageId, delta };
+    this.ensureDeltaTimer();
+  }
+
+  private ensureDeltaTimer(): void {
+    if (this.deltaWindowTimer) return;
+    this.deltaWindowTimer = setTimeout(() => this.endDeltaWindow(), MESSAGE_UPDATE_COALESCE_MS);
   }
 
   flushDelta(): void {

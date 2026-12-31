@@ -1017,6 +1017,26 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
     const { buildSessionTranscript } = await import("../server/sessions/transcript.ts");
     const { SessionManager } = await import("@earendil-works/pi-coding-agent");
 
+    await withTempAgentDir(
+      (agentDir) => {
+        fs.writeFileSync(
+          path.join(agentDir, "models.json"),
+          JSON.stringify({
+            providers: {
+              "local-provider": {
+                baseUrl: "http://127.0.0.1:11434/v1",
+                apiKey: "local",
+                api: "openai-completions",
+                models: [
+                  { id: "local-model-large", reasoning: true, input: ["text"], contextWindow: 65536, maxTokens: 8192 },
+                ],
+              },
+            },
+          }),
+          "utf8",
+        );
+      },
+      async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-compact-"));
     try {
       const sm = SessionManager.create(tmpDir, tmpDir);
@@ -1043,7 +1063,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
         isCompacting: false,
         isRetrying: false,
         isBashRunning: false,
-        model: { provider: "local-provider", id: "local-model-large" },
+        model: { provider: "local-provider", id: "local-model-large", baseUrl: "http://127.0.0.1:11434/v1" },
         thinkingLevel: "low",
         sessionManager: sm,
         agent: { abort: () => {} },
@@ -1130,6 +1150,8 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
     } finally {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+      },
+    );
   });
 
   it("tracks @juicesharp/rpiv-todo state per session, suppresses singleton widget, and updates live", async () => {
@@ -1282,5 +1304,306 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
     assert.equal(events[events.length - 1]?.todos, null);
 
     await liveA.dispose();
+  });
+
+  it("enforces MAX_CONCURRENT_TABS on /api/events and rejects live-* fork entry IDs", async () => {
+    const { MAX_CONCURRENT_TABS } = await import("../shared/contracts.ts");
+    await withTempAgentDir(writeMinimalModels, async () => {
+      const app = createPrettyPiServer();
+      await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+      const addr = app.server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const base = `http://127.0.0.1:${port}`;
+      const controllers: AbortController[] = [];
+
+      try {
+        for (let i = 0; i < MAX_CONCURRENT_TABS; i++) {
+          const ac = new AbortController();
+          controllers.push(ac);
+          const res = await fetch(`${base}/api/events?clientId=tab-${i}`, { signal: ac.signal });
+          assert.equal(res.status, 200);
+        }
+
+        const overflow = await fetch(`${base}/api/events?clientId=tab-overflow`);
+        assert.equal(overflow.status, 429);
+        const body = (await overflow.json()) as { code?: string; limit?: number };
+        assert.equal(body.code, "too_many_tabs");
+        assert.equal(body.limit, MAX_CONCURRENT_TABS);
+
+        // Create an ephemeral session to verify POST /api/events/subscribe works cleanly on one stream
+        const cRes = await fetch(`${base}/api/sessions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cwd: process.cwd(), ephemeral: false }),
+        });
+        assert.equal(cRes.status, 201);
+        const created = (await cRes.json()) as { session: { id: string } };
+        const subRes = await fetch(`${base}/api/events/subscribe`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ clientId: "tab-0", sessionId: created.session.id }),
+        });
+        assert.equal(subRes.status, 200);
+
+        // live-* fork IDs return 409 rather than silently forking the whole session
+        const tmpFile = path.join(os.tmpdir(), `pretty-pi-livefork-${Date.now()}.jsonl`);
+        try {
+          const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+          const sm = SessionManager.create(process.cwd(), path.dirname(tmpFile));
+          sm.appendMessage({ role: "user", content: [{ type: "text", text: "hi" }], timestamp: 1 });
+          sm.appendMessage({
+            role: "assistant",
+            content: [{ type: "text", text: "yo" }],
+            api: "openai-completions",
+            provider: "local-test",
+            model: "model-a",
+            usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            stopReason: "stop",
+            timestamp: 2,
+          });
+          // Re-check via the route on a real session created via SessionManager in agentDir
+          const agentSessions = path.join(process.env.PI_CODING_AGENT_DIR!, "sessions");
+          const persisted = SessionManager.create(process.cwd(), agentSessions);
+          persisted.appendMessage({ role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1 });
+          persisted.appendMessage({
+            role: "assistant",
+            content: [{ type: "text", text: "world" }],
+            api: "openai-completions",
+            provider: "local-test",
+            model: "model-a",
+            usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 2, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
+            stopReason: "stop",
+            timestamp: 2,
+          });
+          const liveForkRes = await fetch(`${base}/api/sessions/${persisted.getSessionId()}/fork`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ beforeEntryId: "live-user-1" }),
+          });
+          assert.equal(liveForkRes.status, 409);
+        } finally {
+          if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+        }
+      } finally {
+        for (const ac of controllers) ac.abort();
+        await app.close();
+      }
+    });
+  });
+
+  it("flushes non-conversation fork prefixes, filters directory command-gate, and fails closed without local model", async () => {
+    const { NO_WEB_ACCESS_CUSTOM_TYPE, readNoWebAccessFlag } = await import(
+      "../server/sessions/session-files.ts"
+    );
+    const { SessionManager } = await import("@earendil-works/pi-coding-agent");
+
+    // 1. Forking before first user message when a noWebAccess custom entry precedes it still writes to disk
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-nonconv-fork-"));
+    try {
+      const sm = SessionManager.create(tmpDir, tmpDir);
+      sm.appendCustomEntry(NO_WEB_ACCESS_CUSTOM_TYPE, { disabled: true });
+      const userId = sm.appendMessage({ role: "user", content: [{ type: "text", text: "first" }], timestamp: 1 });
+      sm.appendMessage({ role: "assistant", content: [{ type: "text", text: "reply" }], timestamp: 2 });
+      const forked = forkSessionOnDisk({ sourceFilePath: sm.getSessionFile()!, beforeEntryId: userId });
+      assert.ok(fs.existsSync(forked.newSessionFile));
+      assert.equal(forked.restoredPromptText, "first");
+      const reopened = SessionManager.open(forked.newSessionFile, tmpDir);
+      assert.equal(readNoWebAccessFlag(reopened), true);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    // 2. Directory-based command-gate extension is excluded when noCommandGate is enabled
+    await withTempAgentDir(
+      (agentDir) => {
+        writeMinimalModels(agentDir);
+        const cgDir = path.join(agentDir, "extensions", "command-gate");
+        fs.mkdirSync(cgDir, { recursive: true });
+        fs.writeFileSync(
+          path.join(cgDir, "package.json"),
+          JSON.stringify({ name: "command-gate", version: "1.0.0", pi: { extensions: ["./index.ts"] } }),
+          "utf8",
+        );
+        fs.writeFileSync(
+          path.join(cgDir, "index.ts"),
+          `export default function (pi) {
+            pi.registerFlag("dir-command-gate", { description: "mock", type: "boolean", default: false });
+          }\n`,
+          "utf8",
+        );
+      },
+      async () => {
+        const app = createPrettyPiServer();
+        await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+        const addr = app.server.address();
+        const port = typeof addr === "object" && addr ? addr.port : 0;
+        const base = `http://127.0.0.1:${port}`;
+        try {
+          const res = await fetch(`${base}/api/sessions`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
+          });
+          assert.equal(res.status, 201);
+          const created = (await res.json()) as { session: { id: string } };
+          const live = app.runtime.getLiveSession(created.session.id)!;
+          assert.equal(live.noCommandGate, true);
+          assert.equal(live.session.extensionRunner.getFlags().has("dir-command-gate"), false);
+        } finally {
+          await app.close();
+        }
+      },
+    );
+
+    // 3. Booting with no local models in models.json fails closed (403 no_local_model)
+    await withTempAgentDir(
+      (agentDir) => {
+        fs.writeFileSync(path.join(agentDir, "models.json"), JSON.stringify({ providers: {} }), "utf8");
+      },
+      async () => {
+        const app = createPrettyPiServer();
+        await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+        const addr = app.server.address();
+        const port = typeof addr === "object" && addr ? addr.port : 0;
+        const base = `http://127.0.0.1:${port}`;
+        try {
+          const res = await fetch(`${base}/api/sessions`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ cwd: process.cwd(), ephemeral: true }),
+          });
+          assert.equal(res.status, 403);
+          const body = (await res.json()) as { code?: string };
+          assert.equal(body.code, "no_local_model");
+        } finally {
+          await app.close();
+        }
+      },
+    );
+  });
+
+  it("flushes StreamCoalescer block switches and disposes cancelled async custom() UI", async () => {
+    const { StreamCoalescer } = await import("../server/runtime/stream-coalescer.ts");
+    const flushed: Array<{ type: string; delta?: { type: string; delta?: string } }> = [];
+    const coalescer = new StreamCoalescer((ev) => {
+      flushed.push(ev as { type: string; delta?: { type: string; delta?: string } });
+    });
+
+    coalescer.sendAssistantDelta("m1", { type: "thinking_delta", contentIndex: 0, delta: "a" });
+    coalescer.sendAssistantDelta("m1", { type: "thinking_delta", contentIndex: 0, delta: "b" });
+    // Switching block inside active window must still schedule a timer for the new block delta
+    coalescer.sendAssistantDelta("m1", { type: "text_delta", contentIndex: 1, delta: "hello" });
+    await new Promise((r) => setTimeout(r, 80));
+    coalescer.dispose();
+
+    assert.equal(flushed.some((e) => e.delta?.type === "text_delta" && e.delta.delta === "hello"), true);
+
+    // Async custom() factory cancelled before resolving must call dispose() and not open a prompt
+    let disposedCount = 0;
+    const host = new ExtensionUiHost({
+      isAlive: () => true,
+      onRequestOpened: () => {},
+      onRequestClosed: () => {},
+      onNotice: () => {},
+      onDisplaysChanged: () => {},
+    });
+    const ctx = host.createContext();
+    let releaseFactory!: () => void;
+    const factoryGate = new Promise<void>((r) => {
+      releaseFactory = r;
+    });
+    const customPromise = ctx.custom(async () => {
+      await factoryGate;
+      return {
+        render: () => ["late"],
+        invalidate: () => {},
+        dispose: () => {
+          disposedCount++;
+        },
+      };
+    });
+    host.cancelAllBlocking();
+    releaseFactory();
+    const res = await customPromise;
+    assert.equal(res, undefined);
+    assert.equal(disposedCount, 1);
+    assert.equal(host.hasBlockingRequest(), false);
+    host.dispose();
+  });
+
+  it("rejects UNC paths on POST /api/trust and preserves queued images when SDK expands text", async () => {
+    const app = createPrettyPiServer();
+    await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+    const addr = app.server.address();
+    const port = typeof addr === "object" && addr ? addr.port : 0;
+    const base = `http://127.0.0.1:${port}`;
+    try {
+      const trustRes = await fetch(`${base}/api/trust`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ cwd: "\\\\192.0.2.1\\share\\repo", trusted: true }),
+      });
+      assert.equal(trustRes.status, 400);
+    } finally {
+      await app.close();
+    }
+
+    const { LiveSession } = await import("../server/runtime/live-session.ts");
+    type Listener = (ev: Record<string, unknown>) => void;
+    let listener: Listener | null = null;
+    const fakeSession = {
+      sessionId: "queue-expand-1",
+      sessionFile: "",
+      isStreaming: true,
+      isCompacting: false,
+      isRetrying: false,
+      isBashRunning: false,
+      model: { provider: "local-provider", id: "local-model-large", baseUrl: "http://127.0.0.1:11434/v1" },
+      thinkingLevel: "low",
+      sessionManager: {
+        isPersisted: () => true,
+        getCwd: () => process.cwd(),
+        getSessionFile: () => "",
+        getHeader: () => ({ id: "queue-expand-1", cwd: process.cwd(), timestamp: new Date().toISOString() }),
+        getSessionName: () => undefined,
+        getEntries: () => [],
+        getBranch: () => [],
+        getLeafId: () => null,
+        getEntry: () => undefined,
+      },
+      extensionRunner: { getCommand: () => undefined, getRegisteredCommands: () => [] },
+      subscribe: (cb: Listener) => {
+        listener = cb;
+        return () => {
+          listener = null;
+        };
+      },
+      bindExtensions: async () => {},
+      followUp: async () => {
+        // Simulate skill/template expansion changing the text emitted in queue_update
+        listener?.({ type: "queue_update", steering: [], followUp: ["EXPANDED SKILL BODY"] });
+        return "queued";
+      },
+      getContextUsage: () => undefined,
+      dispose: async () => {},
+    };
+    const live = new LiveSession(fakeSession as never, {
+      onRuntimeChange: () => {},
+      onSessionsChanged: () => {},
+      onDisposeSelf: () => {},
+      onExternalDiskChange: () => {},
+      onNewSessionFromExtension: async () => null,
+    });
+    const res = await live.submitMessage({
+      message: "/skill:demo",
+      images: [{ data: "aGVsbG8=", mimeType: "image/png" }],
+      behavior: "queue",
+    });
+    assert.equal(res.disposition, "queued");
+    const snap = live.getSnapshot();
+    assert.equal(snap.queuedPrompts.length, 1);
+    assert.equal(snap.queuedPrompts[0].id, res.queuedItem!.id);
+    assert.equal(snap.queuedPrompts[0].imageCount, 1);
+    await live.dispose();
   });
 });

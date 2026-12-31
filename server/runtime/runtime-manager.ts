@@ -18,15 +18,18 @@ import type {
 import { THINKING_LEVELS } from "../../shared/contracts.js";
 import {
   buildWebAccessOverrides,
+  createCommandGateExtensionsOverride,
   detectHarnessCapabilities,
-  disableCommandGateForSession,
 } from "../harness-capabilities.js";
 import { ensurePiHttpDispatcher } from "../http-dispatcher.js";
-import { getDefaultLocalModel, isAllowedLocalModel } from "../local-models.js";
 import {
+  assertLoopbackModel,
+  getDefaultLocalModel,
+  isAllowedLocalModel,
+} from "../local-models.js";
+import {
+  assertSafeDirectoryPath,
   getProjectTrustInfo,
-  hasWindowsStreamSegment,
-  isWindowsUncOrDevicePath,
   projectTrustReloadOptions,
 } from "../security.js";
 import {
@@ -36,6 +39,7 @@ import {
   readNoCommandGateFlag,
   readNoWebAccessFlag,
   resolveSessionFilePath,
+  writeUnflushedSession,
 } from "../sessions/session-files.js";
 import { parseTodoStateFromBranch } from "../sessions/todo-state.js";
 import { buildSessionTranscript } from "../sessions/transcript.js";
@@ -172,18 +176,39 @@ export class SessionRuntimeManager {
     }
   }
 
+  /**
+   * Waits for any in-flight boot, reload, or disposal of `sessionId` to settle
+   * so two AgentSession instances can never own the same JSONL file at once.
+   */
+  async awaitSessionSettled(sessionId: string): Promise<void> {
+    for (;;) {
+      const start = this.startLocks.get(sessionId);
+      if (start) {
+        await start.catch(() => {});
+        continue;
+      }
+      const reload = this.reloadLocks.get(sessionId);
+      if (reload) {
+        await reload.catch(() => {});
+        continue;
+      }
+      const existing = this.liveSessions.get(sessionId);
+      if (existing && !existing.isAlive()) {
+        await existing.dispose().catch(() => {});
+        continue;
+      }
+      return;
+    }
+  }
+
   async ensureSession(sessionId: string): Promise<LiveSession> {
-    const reloadInflight = this.reloadLocks.get(sessionId);
-    if (reloadInflight) return reloadInflight;
+    await this.awaitSessionSettled(sessionId);
 
     const existing = this.getLiveSession(sessionId);
     if (existing) {
       if (!existing.hasExternalDiskChange()) return existing;
       return this.reloadExternalSession(sessionId);
     }
-
-    const inflight = this.startLocks.get(sessionId);
-    if (inflight) return inflight;
 
     const filePath = resolveSessionFilePath(sessionId);
     if (!filePath) {
@@ -345,18 +370,7 @@ export class SessionRuntimeManager {
     noWebAccess?: boolean;
     noCommandGate?: boolean;
   }): Promise<LiveSession> {
-    if (
-      !options.cwd ||
-      options.cwd.includes("\0") ||
-      isWindowsUncOrDevicePath(options.cwd) ||
-      hasWindowsStreamSegment(options.cwd)
-    ) {
-      throw new RuntimeError("Invalid workspace directory path.", 400);
-    }
-    const cwd = path.resolve(options.cwd);
-    if (isWindowsUncOrDevicePath(cwd) || hasWindowsStreamSegment(cwd)) {
-      throw new RuntimeError("Invalid workspace directory path.", 400);
-    }
+    const cwd = assertSafeDirectoryPath(options.cwd);
     if (!fs.existsSync(cwd) || !fs.statSync(cwd).isDirectory()) {
       throw new RuntimeError(`Directory does not exist: ${cwd}`, 400);
     }
@@ -387,10 +401,37 @@ export class SessionRuntimeManager {
   }
 
   async disposeSession(sessionId: string): Promise<void> {
+    await this.awaitSessionSettled(sessionId);
     const live = this.liveSessions.get(sessionId);
     if (live) {
       await live.dispose();
     }
+  }
+
+  /**
+   * Stops and disposes any live/booting/reloading session for `sessionId` and
+   * returns the persisted file path (if non-ephemeral) for deletion.
+   */
+  async prepareDeleteSession(sessionId: string): Promise<{ wasEphemeral: boolean; filePath: string }> {
+    await this.awaitSessionSettled(sessionId);
+    const live = this.liveSessions.get(sessionId);
+    const wasEphemeral = Boolean(live?.ephemeral);
+    const filePath = !wasEphemeral ? (live?.sessionFile || resolveSessionFilePath(sessionId) || "") : "";
+    if (live) {
+      await live.stop();
+      await live.dispose();
+    }
+    return { wasEphemeral, filePath };
+  }
+
+  hasRunningSessionForCwd(cwd: string): boolean {
+    const target = path.resolve(cwd).toLowerCase();
+    for (const s of this.liveSessions.values()) {
+      if (s.isAlive() && s.isRunning() && path.resolve(s.cwd).toLowerCase() === target) {
+        return true;
+      }
+    }
+    return false;
   }
 
   async disposeSessionsForCwd(cwd: string): Promise<void> {
@@ -463,14 +504,13 @@ export class SessionRuntimeManager {
       cwd: sessionCwd,
       agentDir,
       settingsManager,
+      ...(effectiveNoCommandGate
+        ? { resourceLoaderOptions: { extensionsOverride: createCommandGateExtensionsOverride() } }
+        : {}),
       ...(trustReloadOptions ? { resourceLoaderReloadOptions: trustReloadOptions } : {}),
     });
 
-    if (effectiveNoCommandGate) {
-      disableCommandGateForSession(services);
-    }
-
-    // Resolve an allowed local model (never fall back to a cloud provider)
+    // Resolve an allowed local model (fail closed — never fall back to a cloud provider)
     let chosenModel = options.initialModel
       ? services.modelRuntime.getModel(options.initialModel.provider, options.initialModel.id)
       : undefined;
@@ -493,6 +533,8 @@ export class SessionRuntimeManager {
         chosenModel = services.modelRuntime.getModel(def.provider, def.id);
       }
     }
+
+    assertLoopbackModel(chosenModel, agentDir);
 
     // Restore saved thinking level from session branch when opening an existing session
     let savedThinking: ThinkingLevel | undefined;
@@ -561,12 +603,7 @@ export class SessionRuntimeManager {
           const dir = parentFile ? path.dirname(parentFile) : undefined;
           const fresh = SessionManager.create(cwd, dir);
           const freshFile = fresh.getSessionFile();
-          const freshHeader = fresh.getHeader();
-          if (freshFile && freshHeader) {
-            fs.mkdirSync(path.dirname(freshFile), { recursive: true });
-            const hdr = parentFile ? { ...freshHeader, parentSession: parentFile } : freshHeader;
-            fs.writeFileSync(freshFile, `${JSON.stringify(hdr)}\n`, "utf8");
-          }
+          if (!freshFile || !fresh.getHeader()) return null;
           if (effectiveNoWebAccess) {
             fresh.appendCustomEntry(NO_WEB_ACCESS_CUSTOM_TYPE, { disabled: true });
           }
@@ -574,7 +611,12 @@ export class SessionRuntimeManager {
             fresh.appendCustomEntry(NO_COMMAND_GATE_CUSTOM_TYPE, { disabled: true });
           }
           if (setup) await setup(fresh);
-          if (!freshFile) return null;
+          // Write header + all appended entries in one pass AFTER setup() so
+          // restrictions and setup state persist even without conversation messages
+          // and never collide with SessionManager's `wx` flush.
+          if (!fs.existsSync(freshFile)) {
+            writeUnflushedSession(fresh, freshFile, parentFile ? { parentSession: parentFile } : undefined);
+          }
           invalidateSessionFileCache(freshFile);
           const created = await this.bootSession({ sessionFile: freshFile });
           this.notifySessionsChanged("created", created.id);

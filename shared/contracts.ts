@@ -321,13 +321,17 @@ export type SessionStreamEvent =
     }
   | { type: "session_replaced"; newSessionId: string };
 
+export const MAX_CONCURRENT_TABS = 4;
+
 export type GlobalStreamEvent =
   | {
       type: "init";
       runtimes: Record<string, SessionRuntimeStatus>;
     }
   | { type: "runtime_status"; sessionId: string; runtime: SessionRuntimeStatus }
-  | { type: "sessions_changed"; reason: string; sessionId?: string };
+  | { type: "sessions_changed"; reason: string; sessionId?: string }
+  | { type: "session_event"; sessionId: string; event: SessionStreamEvent }
+  | { type: "session_stream_error"; sessionId: string; error: string };
 
 export interface AppSettings {
   defaultRunningBehavior: RunningSendBehavior;

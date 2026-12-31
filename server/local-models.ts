@@ -9,6 +9,7 @@ import type {
 } from "../shared/contracts.js";
 import { THINKING_LEVELS } from "../shared/contracts.js";
 import { detectHarnessCapabilities, readPiSettingsSafe } from "./harness-capabilities.js";
+import { RuntimeError } from "./errors.js";
 import { isLoopbackUrl, listTrustedProjects } from "./security.js";
 
 interface RawModelsFile {
@@ -120,6 +121,35 @@ export function isAllowedLocalModel(
   agentDir = getAgentDir(),
 ): boolean {
   return listLocalModels(agentDir).some((m) => m.provider === provider && m.id === modelId);
+}
+
+/**
+ * Enforces Pretty Pi's local-only inference invariant against the live runtime
+ * model object (catching extension overrides and missing models, not just
+ * static models.json entries).
+ */
+export function assertLoopbackModel(
+  model: { provider?: string; id?: string; baseUrl?: string } | null | undefined,
+  agentDir = getAgentDir(),
+): void {
+  if (!model || typeof model.provider !== "string" || typeof model.id !== "string") {
+    throw new RuntimeError(
+      "No local loopback model is configured. Add a loopback provider in ~/.pi/agent/models.json.",
+      403,
+      "no_local_model",
+    );
+  }
+  if (
+    !isAllowedLocalModel(model.provider, model.id, agentDir) ||
+    typeof model.baseUrl !== "string" ||
+    !isLoopbackUrl(model.baseUrl)
+  ) {
+    throw new RuntimeError(
+      `Model "${model.provider}/${model.id}" is not an allowed local loopback model.`,
+      403,
+      "non_local_model",
+    );
+  }
 }
 
 export function getDefaultLocalModel(agentDir = getAgentDir()): {

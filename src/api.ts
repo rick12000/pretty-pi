@@ -57,6 +57,12 @@ export const api = {
       capabilities: HarnessCapabilities;
     }>("/api/settings"),
 
+  subscribeEventStream: (clientId: string, sessionId: string | null) =>
+    fetchJson<{ ok: boolean }>("/api/events/subscribe", {
+      method: "POST",
+      body: JSON.stringify({ clientId, sessionId }),
+    }),
+
   updateSettings: (patch: Partial<AppSettings>) =>
     fetchJson<{ settings: AppSettings }>("/api/settings", {
       method: "PATCH",

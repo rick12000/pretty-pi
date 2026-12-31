@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import readline from "node:readline";
 import {
   getAgentDir,
   SessionManager,
@@ -38,9 +39,31 @@ const sessionIdToPath = new Map<string, string>();
 const missingSessionIds = new Map<string, number>();
 const MISSING_SESSION_TTL_MS = 3_000;
 const MAX_SEARCH_FILE_BYTES = 16 * 1024 * 1024;
+const MAX_METADATA_LINE_CHARS = 256 * 1024;
 
 export const NO_WEB_ACCESS_CUSTOM_TYPE = "pretty-pi:no-web-access";
 export const NO_COMMAND_GATE_CUSTOM_TYPE = "pretty-pi:no-command-gate";
+
+/**
+ * Persists a SessionManager's header and all appended entries to disk once.
+ * Needed because Pi's SessionManager stays `flushed = false` until a user or
+ * assistant message exists, so custom entries (e.g., `noWebAccess`,
+ * `noCommandGate`, extension `setup()` state) and non-conversation forks
+ * would otherwise vanish when re-opened from disk.
+ */
+export function writeUnflushedSession(
+  manager: Pick<SessionManager, "getHeader" | "getEntries">,
+  sessionFile: string,
+  headerOverrides?: Partial<SessionHeader>,
+): boolean {
+  const baseHeader = manager.getHeader();
+  if (!baseHeader) return false;
+  const header = headerOverrides ? { ...baseHeader, ...headerOverrides } : baseHeader;
+  const lines = [header, ...manager.getEntries()].map((entry) => JSON.stringify(entry));
+  fs.mkdirSync(path.dirname(sessionFile), { recursive: true });
+  fs.writeFileSync(sessionFile, `${lines.join("\n")}\n`, { encoding: "utf8", flag: "wx" });
+  return true;
+}
 
 function hasDisabledCustomEntry(manager: SessionManager, customType: string): boolean {
   for (const entry of manager.getEntries()) {
@@ -67,27 +90,7 @@ export function getSessionsRootDir(agentDir = getAgentDir()): string {
   return path.join(agentDir, "sessions");
 }
 
-function scanSessionFile(filePath: string): Omit<SessionSummary, "archived" | "runtime"> | null {
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(filePath);
-  } catch {
-    return null;
-  }
-  const cached = fileMetaCache.get(filePath);
-  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
-    sessionIdToPath.set(cached.summary.id, filePath);
-    return cached.summary;
-  }
-
-  let content: string;
-  try {
-    content = fs.readFileSync(filePath, "utf8");
-  } catch {
-    return null;
-  }
-
-  const lines = content.split(/\r?\n/);
+function createSummaryScanner(filePath: string, stat: fs.Stats) {
   let header: SessionHeader | null = null;
   let sessionName: string | undefined;
   let firstMessage = "";
@@ -95,37 +98,45 @@ function scanSessionFile(filePath: string): Omit<SessionSummary, "archived" | "r
   let lastActivityMs = stat.mtimeMs;
   let isSubagentOrHidden = false;
 
-  for (const line of lines) {
-    if (!line.trim()) continue;
+  const processLine = (line: string) => {
+    if (!line.trim()) return;
+    // Skip oversized lines (typically large base64 image payloads) after the
+    // header and first user prompt are already captured, to avoid stalling JSON.parse.
+    if (header && firstMessage && line.length > MAX_METADATA_LINE_CHARS) {
+      if (line.includes('"type":"message"') && !line.includes('"role":"system"')) {
+        messageCount++;
+      }
+      return;
+    }
     let entry: Record<string, unknown>;
     try {
       entry = JSON.parse(line) as Record<string, unknown>;
     } catch {
-      continue;
+      return;
     }
 
     if (!header && entry.type === "session" && typeof entry.id === "string") {
       header = entry as unknown as SessionHeader;
       const headerMs = Date.parse(header.timestamp);
       if (!Number.isNaN(headerMs)) lastActivityMs = headerMs;
-      continue;
+      return;
     }
 
     if (entry.type === "custom" && typeof entry.customType === "string") {
       if (entry.customType.includes("subagent") && entry.customType.includes("meta")) {
         isSubagentOrHidden = true;
       }
-      continue;
+      return;
     }
 
     if (entry.type === "session_info" && typeof entry.name === "string" && entry.name.trim()) {
       sessionName = entry.name.trim();
-      continue;
+      return;
     }
 
     if (entry.type === "message" && entry.message && typeof entry.message === "object") {
       const m = entry.message as Record<string, unknown>;
-      if (m.role === "system") continue;
+      if (m.role === "system") return;
       messageCount++;
       if (typeof m.timestamp === "number" && m.timestamp > lastActivityMs) {
         lastActivityMs = m.timestamp;
@@ -138,28 +149,96 @@ function scanSessionFile(filePath: string): Omit<SessionSummary, "archived" | "r
         if (text) firstMessage = text.slice(0, 240);
       }
     }
-  }
-
-  if (!header || isSubagentOrHidden) return null;
-
-  const cwd = typeof header.cwd === "string" ? header.cwd : "";
-  const summary: Omit<SessionSummary, "archived" | "runtime"> = {
-    id: header.id,
-    path: filePath,
-    cwd,
-    projectName: folderLabelFromPath(cwd),
-    name: sessionName,
-    title: formatSessionTitle(sessionName || firstMessage),
-    created: header.timestamp || new Date(stat.birthtimeMs).toISOString(),
-    modified: new Date(lastActivityMs).toISOString(),
-    messageCount,
-    firstMessage: firstMessage || "(no messages)",
-    parentSessionId: header.parentSession ? path.basename(header.parentSession, ".jsonl") : undefined,
   };
 
-  fileMetaCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, summary });
-  sessionIdToPath.set(summary.id, filePath);
-  return summary;
+  const finalize = (): Omit<SessionSummary, "archived" | "runtime"> | null => {
+    if (!header || isSubagentOrHidden) return null;
+    const cwd = typeof header.cwd === "string" ? header.cwd : "";
+    const summary: Omit<SessionSummary, "archived" | "runtime"> = {
+      id: header.id,
+      path: filePath,
+      cwd,
+      projectName: folderLabelFromPath(cwd),
+      name: sessionName,
+      title: formatSessionTitle(sessionName || firstMessage),
+      created: header.timestamp || new Date(stat.birthtimeMs).toISOString(),
+      modified: new Date(lastActivityMs).toISOString(),
+      messageCount,
+      firstMessage: firstMessage || "(no messages)",
+      parentSessionId: header.parentSession ? path.basename(header.parentSession, ".jsonl") : undefined,
+    };
+    fileMetaCache.set(filePath, { mtimeMs: stat.mtimeMs, size: stat.size, summary });
+    sessionIdToPath.set(summary.id, filePath);
+    return summary;
+  };
+
+  return { processLine, finalize };
+}
+
+function getCachedFileMeta(filePath: string, stat: fs.Stats) {
+  const cached = fileMetaCache.get(filePath);
+  if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    sessionIdToPath.set(cached.summary.id, filePath);
+    return cached.summary;
+  }
+  return null;
+}
+
+function scanSessionFile(filePath: string): Omit<SessionSummary, "archived" | "runtime"> | null {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(filePath);
+  } catch {
+    return null;
+  }
+  const hit = getCachedFileMeta(filePath, stat);
+  if (hit) return hit;
+
+  let content: string;
+  try {
+    content = fs.readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+
+  const scanner = createSummaryScanner(filePath, stat);
+  for (const line of content.split(/\r?\n/)) {
+    scanner.processLine(line);
+  }
+  return scanner.finalize();
+}
+
+async function scanSessionFileAsync(
+  filePath: string,
+): Promise<Omit<SessionSummary, "archived" | "runtime"> | null> {
+  let stat: fs.Stats;
+  try {
+    stat = await fs.promises.stat(filePath);
+  } catch {
+    return null;
+  }
+  const hit = getCachedFileMeta(filePath, stat);
+  if (hit) return hit;
+
+  const scanner = createSummaryScanner(filePath, stat);
+  const stream = fs.createReadStream(filePath, { encoding: "utf8" });
+  const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of rl) {
+      scanner.processLine(line);
+    }
+  } catch {
+    return null;
+  } finally {
+    rl.close();
+    stream.destroy();
+  }
+  return scanner.finalize();
+}
+
+export function readSessionCwd(filePath: string): string {
+  const meta = scanSessionFile(filePath);
+  return meta?.cwd ?? "";
 }
 
 function collectJsonlFiles(rootDir: string): string[] {
@@ -234,11 +313,11 @@ export function readSingleSessionSummary(
   };
 }
 
-export function listAllSessions(
+export async function listAllSessions(
   runtimeLookup: (sessionId: string) => SessionRuntimeStatus,
   supplementalSessions: SessionSummary[] = [],
   agentDir = getAgentDir(),
-): SessionSummary[] {
+): Promise<SessionSummary[]> {
   const archivedIds = getArchivedSessionIds(agentDir);
   const files = collectJsonlFiles(getSessionsRootDir(agentDir));
   const presentFiles = new Set(files);
@@ -259,7 +338,7 @@ export function listAllSessions(
   }
 
   for (const file of files) {
-    const meta = scanSessionFile(file);
+    const meta = await scanSessionFileAsync(file);
     if (!meta) continue;
     byId.set(meta.id, {
       ...meta,
@@ -271,7 +350,10 @@ export function listAllSessions(
   return [...byId.values()].sort((a, b) => b.modified.localeCompare(a.modified));
 }
 
-export function searchSessions(query: string, agentDir = getAgentDir()): SessionSearchResult[] {
+export async function searchSessions(
+  query: string,
+  agentDir = getAgentDir(),
+): Promise<SessionSearchResult[]> {
   const trimmed = query.trim().toLowerCase();
   if (!trimmed) return [];
 
@@ -279,7 +361,7 @@ export function searchSessions(query: string, agentDir = getAgentDir()): Session
   const results: SessionSearchResult[] = [];
 
   for (const file of files) {
-    const meta = scanSessionFile(file);
+    const meta = await scanSessionFileAsync(file);
     if (!meta) continue;
 
     if (
@@ -299,41 +381,49 @@ export function searchSessions(query: string, agentDir = getAgentDir()): Session
     }
 
     try {
-      const stat = fs.statSync(file);
+      const stat = await fs.promises.stat(file);
       if (stat.size > MAX_SEARCH_FILE_BYTES) continue;
-      const content = fs.readFileSync(file, "utf8");
-      if (!content.toLowerCase().includes(trimmed)) continue;
-
+      const stream = fs.createReadStream(file, { encoding: "utf8" });
+      const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
+      let matched = false;
       let snippet = meta.firstMessage;
-      for (const line of content.split(/\r?\n/)) {
-        if (!line.toLowerCase().includes(trimmed)) continue;
-        try {
-          const parsed = JSON.parse(line) as { type?: string; message?: { content?: unknown } };
-          if (parsed.type === "message" && parsed.message) {
-            const text = extractTextFromRawContent(parsed.message.content);
-            const pos = text.toLowerCase().indexOf(trimmed);
-            if (pos !== -1) {
-              const start = Math.max(0, pos - 40);
-              const end = Math.min(text.length, pos + trimmed.length + 80);
-              snippet =
-                (start > 0 ? "…" : "") +
-                text.slice(start, end).replace(/\s+/g, " ") +
-                (end < text.length ? "…" : "");
-              break;
+      try {
+        for await (const line of rl) {
+          if (!line.toLowerCase().includes(trimmed)) continue;
+          try {
+            const parsed = JSON.parse(line) as { type?: string; message?: { content?: unknown } };
+            if (parsed.type === "message" && parsed.message) {
+              const text = extractTextFromRawContent(parsed.message.content);
+              const pos = text.toLowerCase().indexOf(trimmed);
+              if (pos !== -1) {
+                const start = Math.max(0, pos - 40);
+                const end = Math.min(text.length, pos + trimmed.length + 80);
+                snippet =
+                  (start > 0 ? "…" : "") +
+                  text.slice(start, end).replace(/\s+/g, " ") +
+                  (end < text.length ? "…" : "");
+                matched = true;
+                break;
+              }
             }
+          } catch {
+            // ignore malformed line
           }
-        } catch {
-          // ignore
         }
+      } finally {
+        rl.close();
+        stream.destroy();
       }
-      results.push({
-        sessionId: meta.id,
-        title: meta.title,
-        cwd: meta.cwd,
-        projectName: meta.projectName,
-        modified: meta.modified,
-        snippet,
-      });
+      if (matched) {
+        results.push({
+          sessionId: meta.id,
+          title: meta.title,
+          cwd: meta.cwd,
+          projectName: meta.projectName,
+          modified: meta.modified,
+          snippet,
+        });
+      }
     } catch {
       // ignore
     }
@@ -403,33 +493,33 @@ export function forkSessionOnDisk(options: {
   let newFile: string | undefined;
   if (targetLeafId) {
     newFile = manager.createBranchedSession(targetLeafId);
+    if (!newFile) {
+      throw new Error("Could not create forked session file");
+    }
+    if (newName?.trim()) {
+      manager.appendSessionInfo(newName.trim());
+    }
+    // createBranchedSession() leaves `flushed = false` when the copied prefix has
+    // only non-conversation entries (e.g. custom flags or bash-only history).
+    if (!fs.existsSync(newFile)) {
+      writeUnflushedSession(manager, newFile);
+    }
   } else {
     const header = manager.getHeader();
     const cwd = header?.cwd ?? process.cwd();
     const fresh = SessionManager.create(cwd, sessionDir);
-    const freshHeader = fresh.getHeader();
     const freshFile = fresh.getSessionFile();
-    if (!freshFile || !freshHeader) throw new Error("Failed to initialize forked session");
-    fs.mkdirSync(path.dirname(freshFile), { recursive: true });
-    const headerWithParent = { ...freshHeader, parentSession: sourceFilePath };
-    fs.writeFileSync(freshFile, `${JSON.stringify(headerWithParent)}\n`, "utf8");
-    const reopened = SessionManager.open(freshFile, sessionDir);
-    if (newName?.trim()) reopened.appendSessionInfo(newName.trim());
+    if (!freshFile || !fresh.getHeader()) throw new Error("Failed to initialize forked session");
+    if (newName?.trim()) fresh.appendSessionInfo(newName.trim());
+    writeUnflushedSession(fresh, freshFile, { parentSession: sourceFilePath });
+    const newSessionId = fresh.getSessionId();
     invalidateSessionFileCache(freshFile);
-    sessionIdToPath.set(reopened.getSessionId(), freshFile);
+    sessionIdToPath.set(newSessionId, freshFile);
     return {
-      newSessionId: reopened.getSessionId(),
+      newSessionId,
       newSessionFile: freshFile,
       restoredPromptText,
     };
-  }
-
-  if (!newFile) {
-    throw new Error("Could not create forked session file");
-  }
-
-  if (newName?.trim()) {
-    manager.appendSessionInfo(newName.trim());
   }
 
   const newSessionId = manager.getSessionId();

@@ -51,7 +51,7 @@ interface Props {
     text: string,
     images: ImageAttachmentInput[],
     behavior: RunningSendBehavior,
-  ) => Promise<void>;
+  ) => Promise<"sent" | "restore" | "switched">;
   onStop: () => Promise<void>;
   onRemoveQueued: (queueId: string) => Promise<void>;
   onSelectModel: (provider: string, id: string) => Promise<void>;
@@ -92,8 +92,6 @@ export function Composer({
   const [behavior, setBehavior] = useState<RunningSendBehavior>(defaultRunningBehavior);
   const [sending, setSending] = useState(false);
   const [nowTick, setNowTick] = useState(Date.now());
-  const sessionIdRef = useRef<string | null>(sessionId);
-  sessionIdRef.current = sessionId;
 
   const internalTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = externalTextareaRef ?? internalTextareaRef;
@@ -142,14 +140,12 @@ export function Composer({
     if (!draft.trim() && attachments.images.length === 0) return;
     const textToSend = draft;
     const imagesToSend = attachments.images;
-    const originSessionId = sessionId;
     setSending(true);
     onDraftChange("");
     attachments.clearImages();
     try {
-      await onSend(textToSend, imagesToSend, behavior);
-    } catch {
-      if (sessionIdRef.current === originSessionId) {
+      const outcome = await onSend(textToSend, imagesToSend, behavior);
+      if (outcome === "restore") {
         onDraftChange(textToSend);
         attachments.setImages(imagesToSend);
       }

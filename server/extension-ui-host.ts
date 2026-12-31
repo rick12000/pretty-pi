@@ -33,36 +33,29 @@ function createHeadlessTui(
   getRows: () => number = () => DEFAULT_ROWS,
 ): TUI {
   let showHardwareCursor = false;
-  const terminal = Object.defineProperties(
-    {},
-    {
-      columns: { get: getColumns, enumerable: true, configurable: false },
-      rows: { get: getRows, enumerable: true, configurable: false },
-      kittyProtocolActive: { value: false, enumerable: true, writable: false, configurable: false },
-      write: { value: () => {}, enumerable: false, writable: false, configurable: false },
+  const terminal = {
+    get columns() {
+      return getColumns();
     },
-  );
+    get rows() {
+      return getRows();
+    },
+    kittyProtocolActive: false,
+    write: () => {},
+  };
   const noHandover = () => {
     throw new Error("Pretty Pi renders extension UIs in the browser and has no raw terminal to hand over.");
   };
-  return Object.defineProperties(
-    {},
-    {
-      terminal: { value: terminal, enumerable: true, writable: false, configurable: false },
-      requestRender: { value: requestRender, enumerable: false, writable: false, configurable: false },
-      getShowHardwareCursor: { value: () => showHardwareCursor, enumerable: false, writable: false, configurable: false },
-      setShowHardwareCursor: {
-        value: (enabled: boolean) => {
-          showHardwareCursor = enabled === true;
-        },
-        enumerable: false,
-        writable: false,
-        configurable: false,
-      },
-      stop: { value: noHandover, enumerable: false, writable: false, configurable: false },
-      start: { value: noHandover, enumerable: false, writable: false, configurable: false },
+  return {
+    terminal,
+    requestRender,
+    getShowHardwareCursor: () => showHardwareCursor,
+    setShowHardwareCursor: (enabled: boolean) => {
+      showHardwareCursor = enabled === true;
     },
-  ) as unknown as TUI;
+    stop: noHandover,
+    start: noHandover,
+  } as unknown as TUI;
 }
 
 function getSafeTheme(): Theme {
@@ -128,6 +121,7 @@ interface ActiveWidget {
 
 export interface ExtensionUiHostCallbacks {
   isAlive(): boolean;
+  hasSubscribers?(): boolean;
   onRequestOpened(request: ExtensionUiRequest): void;
   onRequestClosed(id: string): void;
   onNotice(notice: ExtensionNotice): void;
@@ -143,7 +137,10 @@ export class ExtensionUiHost {
   private widgets = new Map<string, ActiveWidget>();
   private headerComponent: (Component & { dispose?(): void }) | null = null;
   private headerLines: string[] | null = null;
-  private headerTimer: ReturnType<typeof setTimeout> | null = null;
+  private displayTimer: ReturnType<typeof setTimeout> | null = null;
+  private dirtyHeader = false;
+  private dirtyWidgets = new Set<string>();
+  private cancelGeneration = 0;
   private editorText = "";
   private toolsExpanded = false;
   private notices: ExtensionNotice[] = [];
@@ -237,14 +234,17 @@ export class ExtensionUiHost {
   }
 
   cancelAllBlocking(): void {
+    this.cancelGeneration++;
     for (const pending of [...this.pendingDialogs.values()]) pending.cancel();
     for (const custom of [...this.activeCustoms.values()]) this.closeCustom(custom.id, undefined);
   }
 
   dispose(): void {
     this.disposed = true;
-    if (this.headerTimer) clearTimeout(this.headerTimer);
-    this.headerTimer = null;
+    if (this.displayTimer) clearTimeout(this.displayTimer);
+    this.displayTimer = null;
+    this.dirtyHeader = false;
+    this.dirtyWidgets.clear();
     this.cancelAllBlocking();
     for (const w of this.widgets.values()) {
       try {
@@ -328,15 +328,7 @@ export class ExtensionUiHost {
           const entry: ActiveWidget = { key, placement, lines: [] };
           const tui = createHeadlessTui(() => {
             if (this.widgets.get(key) !== entry || !entry.component) return;
-            try {
-              const rendered = entry.component.render(DEFAULT_COLUMNS);
-              if (Array.isArray(rendered)) {
-                entry.lines = rendered.map(String);
-                this.emitDisplays();
-              }
-            } catch {
-              // ignore transient widget render errors
-            }
+            this.scheduleDisplayRender({ widgetKey: key });
           });
           try {
             const comp = content(tui, this.theme);
@@ -367,7 +359,7 @@ export class ExtensionUiHost {
           this.emitDisplays();
           return;
         }
-        const tui = createHeadlessTui(() => this.scheduleHeaderRender());
+        const tui = createHeadlessTui(() => this.scheduleDisplayRender({ header: true }));
         try {
           const comp = factory(tui, this.theme);
           if (comp && typeof comp.render === "function") {
@@ -425,9 +417,21 @@ export class ExtensionUiHost {
           () => active?.columns ?? requestedWidth,
           () => active?.rows ?? DEFAULT_ROWS,
         );
+        const gen = this.cancelGeneration;
         try {
           const component = await factory(tui, this.theme, KEYBINDINGS, done);
-          if (!component || typeof component.render !== "function" || !this.cb.isAlive() || this.disposed) {
+          if (
+            !component ||
+            typeof component.render !== "function" ||
+            gen !== this.cancelGeneration ||
+            !this.cb.isAlive() ||
+            this.disposed
+          ) {
+            try {
+              component?.dispose?.();
+            } catch {
+              // ignore
+            }
             return undefined as T;
           }
           active = {
@@ -487,32 +491,69 @@ export class ExtensionUiHost {
     };
   }
 
-  private scheduleHeaderRender(): void {
-    if (this.disposed || this.headerTimer || !this.headerComponent) return;
-    this.headerTimer = setTimeout(() => {
-      this.headerTimer = null;
+  private scheduleDisplayRender(target: { header?: boolean; widgetKey?: string }): void {
+    if (this.disposed) return;
+    if (this.cb.hasSubscribers && !this.cb.hasSubscribers()) return;
+    if (target.header) this.dirtyHeader = true;
+    if (target.widgetKey) this.dirtyWidgets.add(target.widgetKey);
+    if (this.displayTimer) return;
+    this.displayTimer = setTimeout(() => {
+      this.displayTimer = null;
       if (this.disposed || !this.cb.isAlive()) return;
-      this.renderHeader();
+      if (this.cb.hasSubscribers && !this.cb.hasSubscribers()) {
+        this.dirtyHeader = false;
+        this.dirtyWidgets.clear();
+        return;
+      }
+      let changed = false;
+      if (this.dirtyHeader) {
+        this.dirtyHeader = false;
+        if (this.renderHeader(false)) changed = true;
+      }
+      if (this.dirtyWidgets.size > 0) {
+        const keys = [...this.dirtyWidgets];
+        this.dirtyWidgets.clear();
+        for (const key of keys) {
+          const entry = this.widgets.get(key);
+          if (!entry?.component) continue;
+          try {
+            const rendered = entry.component.render(DEFAULT_COLUMNS);
+            if (Array.isArray(rendered)) {
+              const lines = rendered.map(String);
+              if (!sameStringArray(entry.lines, lines)) {
+                entry.lines = lines;
+                changed = true;
+              }
+            }
+          } catch {
+            // ignore transient widget render errors
+          }
+        }
+      }
+      if (changed) this.emitDisplays();
     }, FRAME_DEBOUNCE_MS);
   }
 
-  private renderHeader(): void {
-    if (!this.headerComponent) return;
+  private renderHeader(emit = true): boolean {
+    if (!this.headerComponent) return false;
     try {
       const next = this.headerComponent.render(DEFAULT_COLUMNS);
       if (Array.isArray(next)) {
         const lines = next.map(String);
         if (!sameStringArray(this.headerLines, lines)) {
           this.headerLines = lines;
-          this.emitDisplays();
+          if (emit) this.emitDisplays();
+          return true;
         }
       }
     } catch {
       // ignore
     }
+    return false;
   }
 
   private emitDisplays(): void {
+    if (this.cb.hasSubscribers && !this.cb.hasSubscribers()) return;
     this.cb.onDisplaysChanged({
       widgets: this.getWidgets(),
       header: this.headerLines,

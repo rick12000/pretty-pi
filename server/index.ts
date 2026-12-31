@@ -1,3 +1,7 @@
+// Enforce offline mode globally before any Pi ModelRuntime is constructed so
+// built-in cloud catalog/network refreshes never run.
+process.env.PI_OFFLINE = "1";
+
 import { createPrettyPiServer } from "./app.js";
 import { ensurePiHttpDispatcher } from "./http-dispatcher.js";
 import { LOOPBACK_HOST } from "./security.js";

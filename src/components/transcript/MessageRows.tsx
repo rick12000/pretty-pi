@@ -234,7 +234,7 @@ export const AssistantMessageRow = memo(function AssistantMessageRow({
           if (block.type === "toolCall") {
             return (
               <ToolCallCard
-                key={`tc-${idx}`}
+                key={block.toolCallId || `tc-${idx}`}
                 toolCallId={block.toolCallId}
                 toolName={block.toolName}
                 input={block.input}

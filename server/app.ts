@@ -1,13 +1,14 @@
 import fs from "node:fs";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import path from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
-import type {
-  AppSettings,
-  CreateSessionPayload,
-  ExtensionUiResponse,
-  SendMessagePayload,
-  ThinkingLevel,
+import { randomUUID } from "node:crypto";
+import {
+  MAX_CONCURRENT_TABS,
+  type AppSettings,
+  type CreateSessionPayload,
+  type ExtensionUiResponse,
+  type SendMessagePayload,
+  type ThinkingLevel,
 } from "../shared/contracts.js";
 import { detectHarnessCapabilities } from "./harness-capabilities.js";
 import { initSse, matchPath, readJsonBody, sendJson, serveStaticFile } from "./http-utils.js";
@@ -20,6 +21,7 @@ import { RuntimeError } from "./errors.js";
 import { SessionRuntimeManager } from "./runtime/runtime-manager.js";
 import {
   applySecurityHeaders,
+  assertSafeDirectoryPath,
   isLocalRequestAllowed,
   isSafeRasterImageMimeType,
   setProjectTrustDecision,
@@ -30,6 +32,7 @@ import {
   forkSessionOnDisk,
   invalidateSessionFileCache,
   listAllSessions,
+  readSessionCwd,
   renameSessionOnDisk,
   resolveSessionFilePath,
   searchSessions,
@@ -58,10 +61,15 @@ function resolveDefaultStaticDir(): string {
   return candidates.find((dir) => fs.existsSync(dir)) ?? candidates[0];
 }
 
+interface TabStreamClient {
+  setSession(sessionId: string | null): void;
+  close(): void;
+}
+
 export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
   const runtime = options.runtimeManager ?? new SessionRuntimeManager();
   const staticDir = options.staticDir ?? resolveDefaultStaticDir();
-  const activeSseClosers = new Set<() => void>();
+  const activeTabStreams = new Map<string, TabStreamClient>();
 
   const handleApi = async (
     req: IncomingMessage,
@@ -72,20 +80,101 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
     const pathname = url.pathname;
 
     if (method === "GET" && pathname === "/api/health") {
-      sendJson(res, 200, { ok: true, host: "127.0.0.1", activeRuns: runtime.getActiveRunCount() });
+      sendJson(res, 200, {
+        ok: true,
+        host: "127.0.0.1",
+        activeRuns: runtime.getActiveRunCount(),
+        openTabs: activeTabStreams.size,
+        maxTabs: MAX_CONCURRENT_TABS,
+      });
       return;
     }
 
     if (method === "GET" && pathname === "/api/events") {
+      if (activeTabStreams.size >= MAX_CONCURRENT_TABS) {
+        sendJson(res, 429, {
+          error: `You already have ${MAX_CONCURRENT_TABS} tabs of Pretty Pi open. Pretty Pi supports up to ${MAX_CONCURRENT_TABS} concurrent tabs. Please close an existing tab before opening a new one.`,
+          code: "too_many_tabs",
+          limit: MAX_CONCURRENT_TABS,
+        });
+        return;
+      }
+
+      const clientId = url.searchParams.get("clientId")?.trim() || randomUUID();
+      const initialSessionId = url.searchParams.get("sessionId")?.trim() || null;
+
+      // Replace a stale stream sharing the exact same clientId (e.g., quick reconnect)
+      const prevClient = activeTabStreams.get(clientId);
+      if (prevClient) {
+        prevClient.close();
+      }
+
       const sse = initSse(res);
-      const unsubscribe = runtime.subscribeGlobal((event) => sse.send(event));
-      const cleanup = () => {
-        unsubscribe();
-        sse.close();
-        activeSseClosers.delete(cleanup);
+      const unsubscribeGlobal = runtime.subscribeGlobal((event) => sse.send(event));
+      let activeSessionId: string | null = null;
+      let unsubscribeSession: (() => void) | null = null;
+      let closed = false;
+
+      const setSession = (nextSessionId: string | null) => {
+        if (closed) return;
+        const normalized = nextSessionId?.trim() || null;
+        if (normalized === activeSessionId) return;
+        unsubscribeSession?.();
+        unsubscribeSession = null;
+        activeSessionId = normalized;
+        if (normalized) {
+          unsubscribeSession = runtime.subscribeSession(
+            normalized,
+            (event) => sse.send({ type: "session_event", sessionId: normalized, event }),
+            (err) => {
+              if (activeSessionId === normalized) {
+                sse.send({
+                  type: "session_stream_error",
+                  sessionId: normalized,
+                  error: err instanceof Error ? err.message : String(err),
+                });
+              }
+            },
+          );
+        }
       };
-      activeSseClosers.add(cleanup);
-      res.on("close", cleanup);
+
+      const close = () => {
+        if (closed) return;
+        closed = true;
+        unsubscribeSession?.();
+        unsubscribeSession = null;
+        unsubscribeGlobal();
+        sse.close();
+        if (activeTabStreams.get(clientId) === client) {
+          activeTabStreams.delete(clientId);
+        }
+      };
+
+      const client: TabStreamClient = { setSession, close };
+      activeTabStreams.set(clientId, client);
+      res.on("close", close);
+
+      if (initialSessionId) {
+        setSession(initialSessionId);
+      }
+      return;
+    }
+
+    if (method === "POST" && pathname === "/api/events/subscribe") {
+      const body = await readJsonBody<{ clientId?: string; sessionId?: string | null }>(req);
+      if (!body.clientId || typeof body.clientId !== "string") {
+        throw new RuntimeError("clientId is required", 400);
+      }
+      if (body.sessionId !== undefined && body.sessionId !== null && typeof body.sessionId !== "string") {
+        throw new RuntimeError("sessionId must be a string or null", 400);
+      }
+      const client = activeTabStreams.get(body.clientId);
+      if (!client) {
+        throw new RuntimeError("Event stream client not found", 404, "stream_not_found");
+      }
+      client.setSession(body.sessionId ?? null);
+      sendJson(res, 200, { ok: true });
       return;
     }
 
@@ -115,11 +204,19 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
 
     if (method === "POST" && pathname === "/api/trust") {
       const body = await readJsonBody<{ cwd?: string; trusted?: boolean }>(req);
-      if (!body.cwd || typeof body.trusted !== "boolean") {
+      if (!body.cwd || typeof body.cwd !== "string" || typeof body.trusted !== "boolean") {
         throw new RuntimeError("cwd and trusted boolean are required", 400);
       }
-      const projectTrust = setProjectTrustDecision(body.cwd, body.trusted);
-      await runtime.disposeSessionsForCwd(body.cwd);
+      const safeCwd = assertSafeDirectoryPath(body.cwd);
+      if (runtime.hasRunningSessionForCwd(safeCwd)) {
+        throw new RuntimeError(
+          "Stop active runs in this folder before changing its trust setting.",
+          409,
+          "session_running",
+        );
+      }
+      const projectTrust = setProjectTrustDecision(safeCwd, body.trusted);
+      await runtime.disposeSessionsForCwd(safeCwd);
       runtime.notifySessionsChanged("trust_changed");
       sendJson(res, 200, { projectTrust });
       return;
@@ -132,7 +229,7 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
 
     if (method === "GET" && pathname === "/api/sessions") {
       sendJson(res, 200, {
-        sessions: listAllSessions(
+        sessions: await listAllSessions(
           (id) => runtime.getRuntimeStatus(id),
           runtime.getTransientSummaries(),
         ),
@@ -140,7 +237,7 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
       return;
     }
     if (method === "GET" && pathname === "/api/sessions/search") {
-      sendJson(res, 200, { results: searchSessions(url.searchParams.get("q") ?? "") });
+      sendJson(res, 200, { results: await searchSessions(url.searchParams.get("q") ?? "") });
       return;
     }
     if (method === "POST" && pathname === "/api/sessions") {
@@ -196,13 +293,7 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
         return;
       }
       if (method === "DELETE") {
-        const live = runtime.getLiveSession(sessionId);
-        const wasEphemeral = Boolean(live?.ephemeral);
-        const filePath = !wasEphemeral ? (live?.sessionFile || resolveSessionFilePath(sessionId)) : "";
-        if (live) {
-          await live.stop();
-          await runtime.disposeSession(sessionId);
-        }
+        const { wasEphemeral, filePath } = await runtime.prepareDeleteSession(sessionId);
         if (!wasEphemeral && filePath && fs.existsSync(filePath)) {
           deleteSessionOnDisk(sessionId, filePath);
         }
@@ -212,25 +303,6 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
         sendJson(res, 200, { ok: true });
         return;
       }
-    }
-
-    params = matchPath(pathname, "/api/sessions/:id/events");
-    if (params && method === "GET") {
-      const sse = initSse(res);
-      let closed = false;
-      let unsubscribe: (() => void) | null = null;
-      const cleanup = () => {
-        if (closed) return;
-        closed = true;
-        unsubscribe?.();
-        unsubscribe = null;
-        sse.close();
-        activeSseClosers.delete(cleanup);
-      };
-      activeSseClosers.add(cleanup);
-      res.on("close", cleanup);
-      unsubscribe = runtime.subscribeSession(params.id, (event) => sse.send(event), () => cleanup());
-      return;
     }
 
     params = matchPath(pathname, "/api/sessions/:id/messages");
@@ -339,10 +411,20 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
       if (!sourceFilePath || !fs.existsSync(sourceFilePath)) {
         throw new RuntimeError("Session has not been saved to disk yet; send a message before forking.", 409);
       }
+      if (
+        (body.beforeEntryId && body.beforeEntryId.startsWith("live-")) ||
+        (body.atEntryId && body.atEntryId.startsWith("live-"))
+      ) {
+        throw new RuntimeError(
+          "Message is still syncing to disk; wait a moment and try forking again.",
+          409,
+          "entry_not_persisted",
+        );
+      }
       const forked = forkSessionOnDisk({
         sourceFilePath,
-        beforeEntryId: body.beforeEntryId && !body.beforeEntryId.startsWith("live-") ? body.beforeEntryId : undefined,
-        atEntryId: body.atEntryId && !body.atEntryId.startsWith("live-") ? body.atEntryId : undefined,
+        beforeEntryId: body.beforeEntryId || undefined,
+        atEntryId: body.atEntryId || undefined,
         newName: body.newName,
       });
       invalidateSessionFileCache(forked.newSessionFile);
@@ -380,7 +462,7 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
       if (!cwd) {
         const filePath = resolveSessionFilePath(params.id);
         if (filePath) {
-          cwd = SessionManager.open(filePath, path.dirname(filePath)).getCwd();
+          cwd = readSessionCwd(filePath);
         }
       }
       sendJson(res, 200, { files: searchWorkspaceFiles(cwd, url.searchParams.get("q") ?? "") });
@@ -471,8 +553,8 @@ export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
   server.headersTimeout = 66_000;
 
   const close = async () => {
-    for (const closer of [...activeSseClosers]) closer();
-    activeSseClosers.clear();
+    for (const client of [...activeTabStreams.values()]) client.close();
+    activeTabStreams.clear();
     await runtime.shutdownAll();
     await new Promise<void>((resolve) => {
       server.close(() => resolve());

@@ -30,7 +30,7 @@ import type {
 import { THINKING_LEVELS } from "../../shared/contracts.js";
 import { applyAssistantDelta } from "../../shared/streaming-reducer.js";
 import { ExtensionUiHost } from "../extension-ui-host.js";
-import { isAllowedLocalModel } from "../local-models.js";
+import { assertLoopbackModel } from "../local-models.js";
 import {
   invalidateSessionFileCache,
   readNoCommandGateFlag,
@@ -74,6 +74,9 @@ export class LiveSession {
   private queuedPrompts: TrackedQueuedPrompt[] = [];
   private seenRequestIds = new Map<string, number>();
   private pendingPromptCount = 0;
+  private pendingBashCount = 0;
+  private pendingCompactionCount = 0;
+  private suppressQueueEvents = false;
   private startedAt: number | null = null;
   private lastError: string | undefined;
   private lastTodosKey = "null";
@@ -86,6 +89,7 @@ export class LiveSession {
   private bindingPromise: Promise<void> | null = null;
   private alive = true;
   private closing = false;
+  private disposePromise: Promise<void> | null = null;
   private readonly coalescer: StreamCoalescer;
   private readonly disk: SessionDiskWatcher;
   private readonly onRuntimeChange: () => void;
@@ -122,6 +126,7 @@ export class LiveSession {
 
     this.ui = new ExtensionUiHost({
       isAlive: () => this.isAlive(),
+      hasSubscribers: () => this.listeners.size > 0,
       onRequestOpened: (request) => {
         this.emit({ type: "extension_ui_request", request });
         this.broadcastRuntime();
@@ -169,6 +174,8 @@ export class LiveSession {
     if (!this.alive) return false;
     return (
       this.pendingPromptCount > 0 ||
+      this.pendingBashCount > 0 ||
+      this.pendingCompactionCount > 0 ||
       this.session.isStreaming ||
       this.session.isCompacting ||
       this.session.isRetrying ||
@@ -468,6 +475,7 @@ export class LiveSession {
         const cmd = text.trim().slice(excludeFromContext ? 2 : 1).trim();
         if (!cmd) throw new RuntimeError("Shell command cannot be empty", 400);
         this.lastError = undefined;
+        this.pendingBashCount++;
         this.startedAt = Date.now();
         this.broadcastRuntime();
         release();
@@ -478,6 +486,7 @@ export class LiveSession {
             this.ui.pushNotice(this.lastError, "error");
           })
           .finally(() => {
+            this.pendingBashCount = Math.max(0, this.pendingBashCount - 1);
             if (!this.ephemeral) {
               this.syncDiskWatermark();
               invalidateSessionFileCache(this.sessionFile);
@@ -503,8 +512,13 @@ export class LiveSession {
           throw new RuntimeError("Cannot compact while agent is running", 409);
         }
         const customInstructions = trimmed.slice("/compact".length).trim() || undefined;
+        assertLoopbackModel(this.session.model);
+        this.pendingCompactionCount++;
+        this.startedAt = Date.now();
+        this.lastError = undefined;
+        this.broadcastRuntime();
         release();
-        void this.runCompaction(customInstructions);
+        void this.runCompactionInternal(customInstructions);
         return { accepted: true, disposition: "command" };
       }
 
@@ -564,15 +578,8 @@ export class LiveSession {
         };
       }
 
-      // Idle session: enforce local model check and concurrency limit
-      const currentModel = this.getModel();
-      if (currentModel && !isAllowedLocalModel(currentModel.provider, currentModel.id)) {
-        throw new RuntimeError(
-          `Model ${currentModel.provider}/${currentModel.id} is not an allowed local loopback model.`,
-          403,
-          "non_local_model",
-        );
-      }
+      // Idle session: enforce local model check and concurrency limit (fail closed)
+      assertLoopbackModel(this.session.model);
 
       options.checkConcurrency?.();
 
@@ -648,30 +655,49 @@ export class LiveSession {
   }
 
   async removeQueuedPrompt(queueId: string): Promise<QueuedPromptItem[]> {
-    const idx = this.queuedPrompts.findIndex((q) => q.id === queueId);
-    if (idx === -1) return this.getQueuedPromptItems();
+    const release = await this.acquirePromptAdmission();
+    try {
+      const idx = this.queuedPrompts.findIndex((q) => q.id === queueId);
+      if (idx === -1) return this.getQueuedPromptItems();
 
-    const remaining = this.queuedPrompts.filter((q) => q.id !== queueId);
-    this.session.clearQueue();
-    this.queuedPrompts = [];
-
-    for (const item of remaining) {
-      this.queuedPrompts.push(item);
+      const remaining = this.queuedPrompts.filter((q) => q.id !== queueId);
+      const reenqueueErrors: string[] = [];
+      this.suppressQueueEvents = true;
       try {
-        if (item.behavior === "steer") {
-          await this.session.steer(item.text, item.images, { source: "interactive" });
-        } else {
-          await this.session.followUp(item.text, item.images, { source: "interactive" });
-        }
-      } catch {
-        this.queuedPrompts = this.queuedPrompts.filter((q) => q.id !== item.id);
-      }
-    }
+        this.session.clearQueue();
+        this.queuedPrompts = [];
 
-    const items = this.getQueuedPromptItems();
-    this.emit({ type: "queue_updated", queuedPrompts: items });
-    this.broadcastRuntime();
-    return items;
+        for (const item of remaining) {
+          this.queuedPrompts.push(item);
+          try {
+            if (item.behavior === "steer") {
+              await this.session.steer(item.text, item.images, { source: "interactive" });
+            } else {
+              await this.session.followUp(item.text, item.images, { source: "interactive" });
+            }
+          } catch (err) {
+            this.queuedPrompts = this.queuedPrompts.filter((q) => q.id !== item.id);
+            reenqueueErrors.push(err instanceof Error ? err.message : String(err));
+          }
+        }
+      } finally {
+        this.suppressQueueEvents = false;
+      }
+
+      if (reenqueueErrors.length > 0) {
+        this.ui.pushNotice(
+          `Could not re-queue ${reenqueueErrors.length} pending message(s): ${reenqueueErrors[0]}`,
+          "warning",
+        );
+      }
+
+      const items = this.getQueuedPromptItems();
+      this.emit({ type: "queue_updated", queuedPrompts: items });
+      this.broadcastRuntime();
+      return items;
+    } finally {
+      release();
+    }
   }
 
   async stop(): Promise<void> {
@@ -718,8 +744,10 @@ export class LiveSession {
 
     if (!settledInTime) {
       // Force-reset wedged runtime so the UI returns to idle immediately and the
-      // next message starts on a clean AgentSession instance.
+      // next message starts on a clean AgentSession instance (after disposal settles).
       this.pendingPromptCount = 0;
+      this.pendingBashCount = 0;
+      this.pendingCompactionCount = 0;
       this.startedAt = null;
       this.ui.pushNotice(
         "Stopped (an extension hook did not yield to abort; resetting session runtime).",
@@ -731,19 +759,35 @@ export class LiveSession {
     }
 
     this.pendingPromptCount = 0;
+    this.pendingBashCount = 0;
+    this.pendingCompactionCount = 0;
     this.startedAt = null;
     this.broadcastRuntime();
   }
 
   async runCompaction(customInstructions?: string): Promise<void> {
-    if (this.isRunning()) {
-      throw new RuntimeError("Cannot compact while agent is running", 409);
-    }
-    await this.waitForExtensions();
-    this.lastError = undefined;
-    this.startedAt = Date.now();
-    this.broadcastRuntime();
+    const release = await this.acquirePromptAdmission();
     try {
+      if (this.isRunning()) {
+        throw new RuntimeError("Cannot compact while agent is running", 409);
+      }
+      assertLoopbackModel(this.session.model);
+      this.pendingCompactionCount++;
+      this.lastError = undefined;
+      this.startedAt = Date.now();
+      this.broadcastRuntime();
+    } catch (err) {
+      release();
+      throw err;
+    }
+    release();
+    await this.runCompactionInternal(customInstructions);
+  }
+
+  private async runCompactionInternal(customInstructions?: string): Promise<void> {
+    try {
+      await this.waitForExtensions();
+      assertLoopbackModel(this.session.model);
       await this.session.compact(customInstructions);
     } catch (err) {
       // session.compact() already emits compaction_end with errorMessage for non-abort failures
@@ -752,6 +796,7 @@ export class LiveSession {
         this.ui.pushNotice(`Compaction failed: ${msg}`, "warning");
       }
     } finally {
+      this.pendingCompactionCount = Math.max(0, this.pendingCompactionCount - 1);
       this.disk.setCompactionWriteActive(false);
       if (!this.ephemeral) {
         this.syncDiskWatermark();
@@ -767,17 +812,11 @@ export class LiveSession {
   }
 
   async setModel(provider: string, modelId: string): Promise<void> {
-    if (!isAllowedLocalModel(provider, modelId)) {
-      throw new RuntimeError(
-        `Model "${provider}/${modelId}" is not an allowed local loopback model.`,
-        403,
-        "non_local_model",
-      );
-    }
     const found = this.session.modelRuntime.getModel(provider, modelId);
     if (!found) {
       throw new RuntimeError(`Model "${provider}/${modelId}" not found in Pi registry.`, 404);
     }
+    assertLoopbackModel(found);
     this.disk.beginInternalWrite();
     try {
       await this.session.setModel(found);
@@ -828,22 +867,27 @@ export class LiveSession {
       throw new RuntimeError("Cannot switch branch while agent is running", 409);
     }
     await this.waitForExtensions();
-    const res = await this.session.navigateTree(targetId, { summarize: false });
-    if (!res.cancelled) {
-      if (!this.ephemeral) {
-        this.syncDiskWatermark();
-        invalidateSessionFileCache(this.sessionFile);
+    this.disk.beginInternalWrite();
+    try {
+      const res = await this.session.navigateTree(targetId, { summarize: false });
+      if (!res.cancelled) {
+        if (!this.ephemeral) {
+          this.syncDiskWatermark();
+          invalidateSessionFileCache(this.sessionFile);
+        }
+        this.emit({
+          type: "transcript_reload",
+          reason: "navigate_tree",
+          leafId: this.session.sessionManager.getLeafId(),
+        });
+        this.emitTodosIfChanged();
+        this.emitStateChanged();
+        if (!this.ephemeral) this.onSessionsChanged("navigate_tree");
       }
-      this.emit({
-        type: "transcript_reload",
-        reason: "navigate_tree",
-        leafId: this.session.sessionManager.getLeafId(),
-      });
-      this.emitTodosIfChanged();
-      this.emitStateChanged();
-      if (!this.ephemeral) this.onSessionsChanged("navigate_tree");
+      return { cancelled: res.cancelled, editorText: res.editorText };
+    } finally {
+      this.disk.endInternalWrite();
     }
-    return { cancelled: res.cancelled, editorText: res.editorText };
   }
 
   async getSlashCommands(): Promise<SlashCommandItem[]> {
@@ -932,8 +976,8 @@ export class LiveSession {
     this.ui.resizeCustom(id, columns, rows);
   }
 
-  async dispose(): Promise<void> {
-    if (this.closing) return;
+  dispose(): Promise<void> {
+    if (this.disposePromise) return this.disposePromise;
     this.closing = true;
     this.disk.stop();
     if (this.ephemeralDisconnectTimer) {
@@ -946,16 +990,19 @@ export class LiveSession {
     this.ui.dispose();
     this.unsubscribeSdk?.();
     this.unsubscribeSdk = null;
-    try {
-      await Promise.race([
-        this.session.dispose?.() ?? Promise.resolve(),
-        new Promise<void>((r) => setTimeout(r, 4_000)),
-      ]);
-    } catch {
-      // ignore
-    }
-    this.alive = false;
-    this.onDisposeSelf();
+    this.disposePromise = (async () => {
+      try {
+        await Promise.race([
+          this.session.dispose?.() ?? Promise.resolve(),
+          new Promise<void>((r) => setTimeout(r, 4_000)),
+        ]);
+      } catch {
+        // ignore
+      }
+      this.alive = false;
+      this.onDisposeSelf();
+    })();
+    return this.disposePromise;
   }
 
   private acquirePromptAdmission(): Promise<() => void> {
@@ -1174,6 +1221,9 @@ export class LiveSession {
         break;
       }
       case "entry_appended": {
+        if (!this.ephemeral) {
+          this.syncDiskWatermark();
+        }
         if (event.entry.type === "custom" && event.entry.customType === TODO_STATE_ENTRY_TYPE) {
           this.emitTodosIfChanged();
         }
@@ -1197,11 +1247,17 @@ export class LiveSession {
   }
 
   private reconcileQueueFromSdk(steering: readonly string[], followUp: readonly string[]): void {
+    if (this.suppressQueueEvents) return;
     const next: TrackedQueuedPrompt[] = [];
     const available = [...this.queuedPrompts];
 
     const takeMatch = (behavior: RunningSendBehavior, text: string): TrackedQueuedPrompt => {
-      const idx = available.findIndex((q) => q.behavior === behavior && q.text === text);
+      // 1. Exact match (common case when no skill/template/input-handler expanded the text)
+      let idx = available.findIndex((q) => q.behavior === behavior && q.text === text);
+      // 2. Fallback FIFO match by behavior so expanded prompts preserve their id and images
+      if (idx === -1) {
+        idx = available.findIndex((q) => q.behavior === behavior);
+      }
       if (idx !== -1) return available.splice(idx, 1)[0];
       return {
         id: randomUUID(),
