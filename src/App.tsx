@@ -20,8 +20,9 @@ import {
 } from "./components/extensions/ExtensionBars";
 import { ExtensionBlockingPanel } from "./components/extensions/ExtensionBlockingPanel";
 import { DirectoryPickerModal } from "./components/modals/DirectoryPickerModal";
+import { SearchConversationsModal } from "./components/modals/SearchConversationsModal";
 import { SettingsModal } from "./components/modals/SettingsModal";
-import { Sidebar } from "./components/Sidebar";
+import { Sidebar, type SidebarRevealRequest } from "./components/Sidebar";
 import { TranscriptView } from "./components/transcript/TranscriptView";
 import {
   evictSessionDetail,
@@ -94,11 +95,14 @@ export function App() {
   const [pendingThinking, setPendingThinking] = useState<ThinkingLevel | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [dirPickerOpen, setDirPickerOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [sidebarRevealRequest, setSidebarRevealRequest] = useState<SidebarRevealRequest | null>(
+    null,
+  );
   const [uiError, setUiError] = useState<string | null>(null);
   const { enabled: petEnabled, toggle: togglePet } = usePetEnabled();
   const [petSendNonce, setPetSendNonce] = useState(0);
 
-  const searchInputRef = useRef<HTMLInputElement | null>(null);
   const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const turnElementMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -141,8 +145,7 @@ export function App() {
       const mod = e.metaKey || e.ctrlKey;
       if (mod && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        setSidebarOpen(true);
-        setTimeout(() => searchInputRef.current?.focus(), 0);
+        setSearchOpen((v) => !v);
       } else if (mod && e.key.toLowerCase() === "b") {
         e.preventDefault();
         setSidebarOpen((v) => !v);
@@ -569,10 +572,11 @@ export function App() {
           sessions={workspace.sessions}
           activeSessionId={activeSessionId}
           newSessionWorkspace={newConversationWorkspace}
-          searchInputRef={searchInputRef}
+          revealRequest={sidebarRevealRequest}
           onSelectSession={handleSelectSession}
           onNewSession={handleStartNewConversation}
           onOpenDirectoryPicker={() => setDirPickerOpen(true)}
+          onOpenSearch={() => setSearchOpen(true)}
           onRenameSession={async (id, name) => {
             await api.patchSession(id, { name });
             await workspace.refreshSessions();
@@ -834,6 +838,25 @@ export function App() {
           setNewSessionCwd(cwd);
         }}
         onClose={() => setDirPickerOpen(false)}
+      />
+
+      <SearchConversationsModal
+        open={searchOpen}
+        sessions={workspace.sessions}
+        activeSessionId={activeSessionId}
+        onSelectSession={(id) => {
+          setSearchOpen(false);
+          setSidebarOpen(true);
+          handleSelectSession(id);
+          setSidebarRevealRequest((prev) => ({
+            sessionId: id,
+            nonce: (prev?.nonce ?? 0) + 1,
+          }));
+          if (!workspace.sessions.some((s) => s.id === id)) {
+            void workspace.refreshSessions();
+          }
+        }}
+        onClose={() => setSearchOpen(false)}
       />
 
       <NoticeStack notices={sessionState.notices} onDismiss={sessionState.dismissNotice} />

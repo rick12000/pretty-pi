@@ -12,24 +12,28 @@ import {
   Search,
   Settings,
   Trash2,
-  X,
 } from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { folderLabelFromPath, isSessionActive } from "@shared/content";
-import type { SessionSearchResult, SessionSummary } from "@shared/contracts";
-import { api } from "../api";
+import type { SessionSummary } from "@shared/contracts";
 import logoFull from "../assets/logo-full.png";
 import { relativeTime } from "../lib/format";
 import { useEscapeKey } from "../lib/ui-hooks";
+
+export interface SidebarRevealRequest {
+  sessionId: string;
+  nonce: number;
+}
 
 interface Props {
   sessions: SessionSummary[];
   activeSessionId: string | null;
   newSessionWorkspace: string;
-  searchInputRef: React.RefObject<HTMLInputElement | null>;
+  revealRequest?: SidebarRevealRequest | null;
   onSelectSession: (id: string) => void;
   onNewSession: (cwd?: string) => void;
   onOpenDirectoryPicker: () => void;
+  onOpenSearch: () => void;
   onRenameSession: (id: string, name: string) => Promise<void>;
   onArchiveSession: (id: string, archived: boolean) => Promise<void>;
   onForkSession: (id: string) => Promise<void>;
@@ -43,10 +47,11 @@ export const Sidebar = memo(function Sidebar({
   sessions,
   activeSessionId,
   newSessionWorkspace,
-  searchInputRef,
+  revealRequest,
   onSelectSession,
   onNewSession,
   onOpenDirectoryPicker,
+  onOpenSearch,
   onRenameSession,
   onArchiveSession,
   onForkSession,
@@ -55,15 +60,18 @@ export const Sidebar = memo(function Sidebar({
   onCollapseSidebar,
   footerAction,
 }: Props) {
-  const [query, setQuery] = useState("");
-  const [searchResults, setSearchResults] = useState<SessionSearchResult[] | null>(null);
   const [showArchived, setShowArchived] = useState(false);
   const [collapsedProjects, setCollapsedProjects] = useState<Set<string>>(new Set());
   const [menuSessionId, setMenuSessionId] = useState<string | null>(null);
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [renameValue, setRenameValue] = useState("");
+  const [highlightedSessionId, setHighlightedSessionId] = useState<string | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
   const menuCloseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const highlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const handledRevealNonceRef = useRef<number>(0);
+  const pendingScrollSessionIdRef = useRef<string | null>(null);
+  const rowElementsRef = useRef<Map<string, HTMLDivElement>>(new Map());
 
   const cancelScheduledMenuClose = () => {
     if (menuCloseTimerRef.current) {
@@ -80,28 +88,50 @@ export const Sidebar = memo(function Sidebar({
     }, 140);
   };
 
-  useEffect(() => () => cancelScheduledMenuClose(), []);
+  useEffect(
+    () => () => {
+      cancelScheduledMenuClose();
+      if (highlightTimerRef.current) {
+        clearTimeout(highlightTimerRef.current);
+        highlightTimerRef.current = null;
+      }
+    },
+    [],
+  );
 
   useEffect(() => {
-    const trimmed = query.trim();
-    if (!trimmed) {
-      setSearchResults(null);
-      return;
+    if (!revealRequest || handledRevealNonceRef.current === revealRequest.nonce) return;
+    const target = sessions.find((s) => s.id === revealRequest.sessionId);
+    if (!target) return;
+
+    handledRevealNonceRef.current = revealRequest.nonce;
+    setShowArchived(Boolean(target.archived));
+    const groupKey = (target.cwd || "workspace").toLowerCase();
+    setCollapsedProjects((prev) => {
+      if (!prev.has(groupKey)) return prev;
+      const next = new Set(prev);
+      next.delete(groupKey);
+      return next;
+    });
+
+    setHighlightedSessionId(target.id);
+    pendingScrollSessionIdRef.current = target.id;
+    if (highlightTimerRef.current) clearTimeout(highlightTimerRef.current);
+    highlightTimerRef.current = setTimeout(() => {
+      highlightTimerRef.current = null;
+      setHighlightedSessionId((cur) => (cur === target.id ? null : cur));
+    }, 1600);
+  }, [revealRequest, sessions]);
+
+  useEffect(() => {
+    const pendingId = pendingScrollSessionIdRef.current;
+    if (!pendingId) return;
+    const el = rowElementsRef.current.get(pendingId);
+    if (el) {
+      pendingScrollSessionIdRef.current = null;
+      el.scrollIntoView({ block: "nearest", behavior: "smooth" });
     }
-    let cancelled = false;
-    const timer = setTimeout(() => {
-      void api
-        .searchSessions(trimmed)
-        .then((res) => {
-          if (!cancelled) setSearchResults(res.results);
-        })
-        .catch(() => {});
-    }, 180);
-    return () => {
-      cancelled = true;
-      clearTimeout(timer);
-    };
-  }, [query]);
+  });
 
   useEffect(() => {
     if (renamingId) {
@@ -172,14 +202,24 @@ export const Sidebar = memo(function Sidebar({
           draggable={false}
           className="h-5 w-auto object-contain select-none"
         />
-        <button
-          type="button"
-          onClick={onCollapseSidebar}
-          aria-label="Hide sidebar"
-          className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0"
-        >
-          <PanelLeft className="w-4 h-4" />
-        </button>
+        <div className="flex items-center gap-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={onOpenSearch}
+            aria-label="Search conversations"
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0"
+          >
+            <Search className="w-4 h-4" />
+          </button>
+          <button
+            type="button"
+            onClick={onCollapseSidebar}
+            aria-label="Hide sidebar"
+            className="p-1.5 rounded-lg text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-colors shrink-0"
+          >
+            <PanelLeft className="w-4 h-4" />
+          </button>
+        </div>
       </div>
 
       <div className="px-3 pb-2.5">
@@ -205,31 +245,7 @@ export const Sidebar = memo(function Sidebar({
         </div>
       </div>
 
-      <div className="px-3 pb-2.5">
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
-          <input
-            ref={searchInputRef}
-            type="text"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search Conversations"
-            className="w-full rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] pl-8 pr-7 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none focus:border-[var(--accent)] transition-colors"
-          />
-          {query && (
-            <button
-              type="button"
-              onClick={() => setQuery("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 text-[var(--text-muted)] hover:text-[var(--text-primary)]"
-              aria-label="Clear search"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
-      </div>
-
-      {archivedCount > 0 && !searchResults && (
+      {archivedCount > 0 && (
         <div className="px-3 pb-2 flex items-center gap-1">
           <button
             type="button"
@@ -260,42 +276,7 @@ export const Sidebar = memo(function Sidebar({
         className="flex-1 overflow-y-auto px-2 pb-3 space-y-3"
         style={{ scrollbarGutter: "stable" }}
       >
-        {searchResults ? (
-          <div className="space-y-1">
-            <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-[var(--text-muted)]">
-              {searchResults.length} result{searchResults.length === 1 ? "" : "s"}
-            </div>
-            {searchResults.map((hit) => (
-              <button
-                key={hit.sessionId}
-                type="button"
-                onClick={() => {
-                  onSelectSession(hit.sessionId);
-                  setQuery("");
-                }}
-                className={`w-full text-left px-2.5 py-2 rounded-lg transition-colors ${
-                  hit.sessionId === activeSessionId
-                    ? "bg-[var(--accent-soft)] text-[var(--text-primary)]"
-                    : "hover:bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                }`}
-              >
-                <div className="text-xs font-medium truncate">{hit.title}</div>
-                <div className="text-[11px] text-[var(--text-muted)] truncate mt-0.5">
-                  {hit.snippet}
-                </div>
-                <div className="text-[10px] text-[var(--text-muted)] mt-0.5 flex items-center justify-between">
-                  <span className="truncate">{hit.projectName}</span>
-                  <span>{relativeTime(hit.modified)}</span>
-                </div>
-              </button>
-            ))}
-            {searchResults.length === 0 && (
-              <div className="px-3 py-8 text-center text-xs text-[var(--text-muted)]">
-                No matching conversations
-              </div>
-            )}
-          </div>
-        ) : groupedByProject.length === 0 ? (
+        {groupedByProject.length === 0 ? (
           <div className="px-3 py-10 text-center text-xs text-[var(--text-muted)]">
             {showArchived ? "No archived conversations" : "No conversations yet"}
           </div>
@@ -332,6 +313,7 @@ export const Sidebar = memo(function Sidebar({
                   <div className="space-y-0.5 mt-0.5">
                     {group.items.map((session) => {
                       const isActive = session.id === activeSessionId;
+                      const isHighlighted = session.id === highlightedSessionId;
                       const isRunning =
                         session.runtime.state === "running" ||
                         session.runtime.state === "compacting";
@@ -343,18 +325,24 @@ export const Sidebar = memo(function Sidebar({
                       return (
                         <div
                           key={session.id}
+                          ref={(el) => {
+                            if (el) rowElementsRef.current.set(session.id, el);
+                            else rowElementsRef.current.delete(session.id);
+                          }}
                           onMouseEnter={() => {
                             if (isMenuOpen) cancelScheduledMenuClose();
                           }}
                           onMouseLeave={() => {
                             if (isMenuOpen) scheduleMenuClose(session.id);
                           }}
-                          className={`relative group h-8 flex items-center gap-1.5 px-2 rounded-lg cursor-pointer transition-colors ${
-                            isActive
-                              ? "bg-[var(--bg-row-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--accent-btn-border)]"
-                              : isMenuOpen
-                                ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
-                                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          className={`relative group h-8 flex items-center gap-1.5 px-2 rounded-lg cursor-pointer transition-all duration-200 ${
+                            isHighlighted
+                              ? "bg-[var(--accent-soft)] text-[var(--text-primary)] shadow-[inset_0_0_0_1.5px_var(--accent)]"
+                              : isActive
+                                ? "bg-[var(--bg-row-active)] text-[var(--text-primary)] shadow-[inset_0_0_0_1px_var(--accent-btn-border)]"
+                                : isMenuOpen
+                                  ? "bg-[var(--bg-hover)] text-[var(--text-primary)]"
+                                  : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
                           }`}
                           onClick={() => !isRenaming && onSelectSession(session.id)}
                         >

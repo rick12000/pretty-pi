@@ -9,12 +9,11 @@ The viewport is split into two primary columns with no top header bar and no div
 ```{mermaid}
 flowchart LR
     subgraph Sidebar["Sidebar (272px, collapsible)"]
-        Logo["Full Pretty Pi Logo"]
+        Logo["Full Pretty Pi Logo · Search & Collapse"]
         NewCtrl["New Conversation | Workspace Folder"]
-        Search["Search Conversations"]
         List["Project Groups & History"]
         SettingsBtn["Settings"]
-        Logo --> NewCtrl --> Search --> List --> SettingsBtn
+        Logo --> NewCtrl --> List --> SettingsBtn
     end
 
     subgraph Main["Main Workspace (flex-1)"]
