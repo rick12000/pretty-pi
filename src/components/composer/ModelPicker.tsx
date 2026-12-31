@@ -1,6 +1,7 @@
 import { Brain, ChevronDown, Eye, Search, Star } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import type { LocalModelInfo } from "@shared/contracts";
+import { usePopoverDismiss } from "../../lib/ui-hooks";
 
 interface Props {
   models: LocalModelInfo[];
@@ -23,21 +24,7 @@ export function ModelPicker({
   const [filter, setFilter] = useState("");
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  usePopoverDismiss(open, containerRef, () => setOpen(false));
 
   const favoriteSet = useMemo(() => new Set(favoriteModels), [favoriteModels]);
   const { favorited, regular } = useMemo(() => {

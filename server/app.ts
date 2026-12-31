@@ -16,7 +16,7 @@ import {
   getIntegrationsOverview,
   listLocalModels,
 } from "./local-models.js";
-import { RuntimeError } from "./runtime/errors.js";
+import { RuntimeError } from "./errors.js";
 import { SessionRuntimeManager } from "./runtime/runtime-manager.js";
 import {
   applySecurityHeaders,

@@ -21,16 +21,14 @@ import {
 import { ExtensionBlockingPanel } from "./components/extensions/ExtensionBlockingPanel";
 import { DirectoryPickerModal } from "./components/modals/DirectoryPickerModal";
 import { SettingsModal } from "./components/modals/SettingsModal";
-import { Sidebar } from "./components/sidebar/Sidebar";
+import { Sidebar } from "./components/Sidebar";
 import { TranscriptView } from "./components/transcript/TranscriptView";
 import {
   evictSessionDetail,
   seedSessionDetail,
   useSessionSync,
 } from "./hooks/useSessionSync";
-import { useGlobalShortcuts, useThemePreference } from "./hooks/useThemeAndShortcuts";
 import { useWorkspaceSync } from "./hooks/useWorkspaceSync";
-import { loadDraft, saveDraft } from "./lib/drafts";
 import { PetToggleButton } from "./pet/PetToggleButton";
 import { PetTrack } from "./pet/PetTrack";
 import { usePetEnabled } from "./pet/usePetPreferences";
@@ -54,6 +52,25 @@ function IncognitoIcon({ className = "w-[18px] h-[18px]" }: { className?: string
       <path d="M10.75 16.5h2.5" />
     </svg>
   );
+}
+
+const DRAFT_STORAGE_PREFIX = "pretty-pi:draft:";
+
+function loadDraft(key: string): string {
+  try {
+    return localStorage.getItem(`${DRAFT_STORAGE_PREFIX}${key}`) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function saveDraft(key: string, value: string): void {
+  try {
+    if (!value) localStorage.removeItem(`${DRAFT_STORAGE_PREFIX}${key}`);
+    else localStorage.setItem(`${DRAFT_STORAGE_PREFIX}${key}`, value);
+  } catch {
+    // ignore storage quota errors
+  }
 }
 
 function omitKey(prev: Record<string, string>, key: string): Record<string, string> {
@@ -100,20 +117,41 @@ export function App() {
     void workspace.refreshSessions();
   });
 
-  useThemePreference(workspace.settings?.theme);
+  const themePref = workspace.settings?.theme ?? "dark";
+  useEffect(() => {
+    const apply = () => {
+      const dark =
+        themePref === "dark" ||
+        (themePref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
+      document.documentElement.classList.toggle("dark", dark);
+      document.documentElement.classList.toggle("light", !dark);
+    };
+    apply();
+    if (themePref === "system") {
+      const mq = window.matchMedia("(prefers-color-scheme: dark)");
+      mq.addEventListener("change", apply);
+      return () => mq.removeEventListener("change", apply);
+    }
+  }, [themePref]);
 
-  const shortcutHandlers = useMemo(
-    () => ({
-      onFocusSearch: () => {
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.key.toLowerCase() === "k") {
+        e.preventDefault();
         setSidebarOpen(true);
         setTimeout(() => searchInputRef.current?.focus(), 0);
-      },
-      onToggleSidebar: () => setSidebarOpen((v) => !v),
-      onToggleSettings: () => setSettingsOpen((v) => !v),
-    }),
-    [],
-  );
-  useGlobalShortcuts(shortcutHandlers);
+      } else if (mod && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        setSidebarOpen((v) => !v);
+      } else if (mod && e.key === ",") {
+        e.preventDefault();
+        setSettingsOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const activeSessionIsEphemeral = Boolean(
     activeSessionId && (activeSessionId === ephemeralSessionId || sessionState.ephemeral),

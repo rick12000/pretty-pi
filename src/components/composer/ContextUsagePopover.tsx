@@ -2,6 +2,7 @@ import { ArrowDown, ArrowUp, Layers, Minimize2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ContextUsageInfo } from "@shared/contracts";
 import { formatTokens } from "../../lib/format";
+import { usePopoverDismiss } from "../../lib/ui-hooks";
 
 export interface SessionTokenTotals {
   input: number;
@@ -33,27 +34,10 @@ export function ContextUsagePopover({
 
   const isOpen = hovered || pinned;
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const onDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
-        setHovered(false);
-        setPinned(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        setHovered(false);
-        setPinned(false);
-      }
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [isOpen]);
+  usePopoverDismiss(isOpen, containerRef, () => {
+    setHovered(false);
+    setPinned(false);
+  });
 
   useEffect(() => {
     return () => {

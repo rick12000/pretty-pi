@@ -1,7 +1,7 @@
 import { Check, TerminalSquare, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ExtensionUiRequest, ExtensionUiResponse } from "@shared/contracts";
-import { AnsiView } from "../markdown/AnsiView";
+import { AnsiView } from "../ui/AnsiView";
 
 function keyEventToTerminalSequence(e: React.KeyboardEvent): string | null {
   if (e.metaKey) return null;

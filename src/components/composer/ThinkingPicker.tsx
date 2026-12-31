@@ -1,6 +1,7 @@
 import { Brain, ChevronDown } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { ThinkingLevel } from "@shared/contracts";
+import { usePopoverDismiss } from "../../lib/ui-hooks";
 
 interface Props {
   value: ThinkingLevel;
@@ -12,21 +13,7 @@ export function ThinkingPicker({ value, options, onSelect }: Props) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement | null>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (containerRef.current && !containerRef.current.contains(e.target as Node)) setOpen(false);
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    document.addEventListener("mousedown", onDown);
-    document.addEventListener("keydown", onKey);
-    return () => {
-      document.removeEventListener("mousedown", onDown);
-      document.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
+  usePopoverDismiss(open, containerRef, () => setOpen(false));
 
   return (
     <div ref={containerRef} className="relative shrink-0">

@@ -3,7 +3,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import { extractTextFromRawContent, safeDataImageUrl } from "@shared/content";
 import type { ActiveToolExecution, DisplayMessage } from "@shared/contracts";
 import { formatRoundDuration } from "../../lib/format";
-import { MarkdownRenderer } from "../markdown/MarkdownRenderer";
+import { MarkdownRenderer } from "../MarkdownRenderer";
 import { CopyButton } from "../ui/CopyButton";
 import { ToolCallCard } from "./ToolCallCard";
 

@@ -31,7 +31,7 @@ import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
-import { CopyButton } from "../ui/CopyButton";
+import { CopyButton } from "./ui/CopyButton";
 
 hljs.registerLanguage("bash", bash);
 hljs.registerLanguage("sh", bash);

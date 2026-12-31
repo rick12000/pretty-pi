@@ -35,7 +35,7 @@ import {
 import { parseTodoStateFromBranch } from "../sessions/todo-state.js";
 import { buildSessionTranscript } from "../sessions/transcript.js";
 import { getAppSettings, recordRecentWorkspace } from "../settings-store.js";
-import { RuntimeError } from "./errors.js";
+import { RuntimeError } from "../errors.js";
 import { LiveSession, type SessionListener } from "./live-session.js";
 
 export type GlobalListener = (event: GlobalStreamEvent) => void;

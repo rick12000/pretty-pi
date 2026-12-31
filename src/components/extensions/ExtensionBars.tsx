@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ExtensionNotice, ExtensionWidgetItem, TodoSnapshot } from "@shared/contracts";
-import { AnsiView } from "../markdown/AnsiView";
+import { AnsiView } from "../ui/AnsiView";
 
 export function TodoListBar({ todos }: { todos: TodoSnapshot | null }) {
   const allCompleted = Boolean(

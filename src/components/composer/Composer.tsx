@@ -12,7 +12,7 @@ import type {
 } from "@shared/contracts";
 import { THINKING_LEVELS } from "@shared/contracts";
 import { formatRunElapsed } from "../../lib/format";
-import { CapabilityPill } from "../ui/CapabilityPill";
+import { CapabilityPill } from "./CapabilityPill";
 import { AutocompletePopover } from "./AutocompletePopover";
 import { ContextUsagePopover, type SessionTokenTotals } from "./ContextUsagePopover";
 import { ModelPicker } from "./ModelPicker";

@@ -15,7 +15,6 @@ import {
 import type {
   ActiveToolExecution,
   ArgumentCompletionItem,
-  AssistantDeltaEvent,
   DisplayMessage,
   ExtensionUiResponse,
   ImageAttachmentInput,
@@ -40,18 +39,16 @@ import {
 import { parseTodoStateFromBranch, TODO_STATE_ENTRY_TYPE } from "../sessions/todo-state.js";
 import { buildSessionTranscript, normalizeRawMessageToDisplay } from "../sessions/transcript.js";
 import { getAppSettings, saveRoundDuration } from "../settings-store.js";
-import { RuntimeError } from "./errors.js";
+import { RuntimeError } from "../errors.js";
+import { SessionDiskWatcher } from "./disk-watcher.js";
 import {
-  type CoalesceableDelta,
   extractToolUpdateText,
-  isCoalesceableDelta,
   toAssistantDeltaEvent,
   toContextUsage,
   toSdkImages,
 } from "./sdk-events.js";
+import { StreamCoalescer } from "./stream-coalescer.js";
 
-const MESSAGE_UPDATE_COALESCE_MS = 33;
-const TOOL_UPDATE_COALESCE_MS = 150;
 const REQUEST_ID_TTL_MS = 60_000;
 
 interface TrackedQueuedPrompt {
@@ -83,27 +80,17 @@ export class LiveSession {
   private liveMsgCounter = 0;
   private currentAssistantMsgId: string | null = null;
   private unsubscribeSdk: (() => void) | null = null;
-  private deltaWindowTimer: ReturnType<typeof setTimeout> | null = null;
-  private pendingDelta: { messageId: string; delta: CoalesceableDelta } | null = null;
   private promptAdmissionTail: Promise<void> = Promise.resolve();
-  private toolUpdateTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  private pendingToolOutputs = new Map<string, string>();
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
   private extensionsBound = false;
   private bindingPromise: Promise<void> | null = null;
   private alive = true;
   private closing = false;
-  private everExistedOnDisk = false;
-  private lastKnownDiskMtimeMs = 0;
-  private lastKnownDiskSize = -1;
-  private internalWriteDepth = 0;
-  private compactionWriteActive = false;
-  private fileWatcher: fs.FSWatcher | null = null;
-  private fileWatchDebounce: ReturnType<typeof setTimeout> | null = null;
+  private readonly coalescer: StreamCoalescer;
+  private readonly disk: SessionDiskWatcher;
   private readonly onRuntimeChange: () => void;
   private readonly onSessionsChanged: (reason: string) => void;
   private readonly onDisposeSelf: () => void;
-  private readonly onExternalDiskChange: () => void;
 
   constructor(
     public readonly session: AgentSession,
@@ -122,7 +109,16 @@ export class LiveSession {
     this.onRuntimeChange = callbacks.onRuntimeChange;
     this.onSessionsChanged = callbacks.onSessionsChanged;
     this.onDisposeSelf = callbacks.onDisposeSelf;
-    this.onExternalDiskChange = callbacks.onExternalDiskChange;
+
+    this.coalescer = new StreamCoalescer((event) => this.emit(event));
+    this.disk = new SessionDiskWatcher({
+      getFilePath: () => this.sessionFile,
+      isEphemeral: () => this.ephemeral,
+      isAlive: () => this.isAlive(),
+      isRunning: () => this.isRunning(),
+      hasSubscribers: () => this.listeners.size > 0,
+      onExternalChange: callbacks.onExternalDiskChange,
+    });
 
     this.ui = new ExtensionUiHost({
       isAlive: () => this.isAlive(),
@@ -254,108 +250,24 @@ export class LiveSession {
   }
 
   syncDiskWatermark(): void {
-    if (this.ephemeral) return;
-    const file = this.sessionFile;
-    if (!file) return;
-    try {
-      const stat = fs.statSync(file);
-      this.everExistedOnDisk = true;
-      this.lastKnownDiskMtimeMs = stat.mtimeMs;
-      this.lastKnownDiskSize = stat.size;
-      if (this.listeners.size > 0 && !this.fileWatcher) {
-        this.startFileWatcher();
-      }
-    } catch {
-      // file not created on disk yet
-    }
+    this.disk.syncWatermark();
   }
 
-  /**
-   * Returns true if another process (e.g. the `pi` CLI in a terminal) modified
-   * this session's `.jsonl` file on disk while this LiveSession is idle.
-   */
   hasExternalDiskChange(): boolean {
-    if (
-      this.ephemeral ||
-      !this.isAlive() ||
-      this.isRunning() ||
-      this.internalWriteDepth > 0 ||
-      this.compactionWriteActive
-    ) {
-      return false;
-    }
-    const file = this.sessionFile;
-    if (!file) return false;
-    try {
-      const stat = fs.statSync(file);
-      this.everExistedOnDisk = true;
-      if (this.lastKnownDiskSize === -1) return true;
-      return stat.mtimeMs !== this.lastKnownDiskMtimeMs || stat.size !== this.lastKnownDiskSize;
-    } catch {
-      return false;
-    }
-  }
-
-  private startFileWatcher(): void {
-    if (this.ephemeral || this.fileWatcher || !this.isAlive()) return;
-    const file = this.sessionFile;
-    if (!file || !fs.existsSync(file)) return;
-    try {
-      const watcher = fs.watch(file, { persistent: false }, () => {
-        if (!this.isAlive() || this.isRunning()) return;
-        if (this.fileWatchDebounce) clearTimeout(this.fileWatchDebounce);
-        this.fileWatchDebounce = setTimeout(() => {
-          this.fileWatchDebounce = null;
-          if (!this.isAlive() || this.isRunning()) return;
-          if (this.hasExternalDiskChange()) {
-            this.onExternalDiskChange();
-          }
-        }, 350);
-        this.fileWatchDebounce.unref?.();
-      });
-      watcher.on("error", () => this.stopFileWatcher());
-      this.fileWatcher = watcher;
-    } catch {
-      // fs.watch unavailable for this file
-    }
-  }
-
-  private stopFileWatcher(): void {
-    if (this.fileWatchDebounce) {
-      clearTimeout(this.fileWatchDebounce);
-      this.fileWatchDebounce = null;
-    }
-    if (this.fileWatcher) {
-      try {
-        this.fileWatcher.close();
-      } catch {
-        // ignore
-      }
-      this.fileWatcher = null;
-    }
+    return this.disk.hasExternalChange();
   }
 
   isDeletedOnDisk(): boolean {
-    if (this.ephemeral) return false;
-    const file = this.sessionFile;
-    if (!file) return false;
-    if (fs.existsSync(file)) {
-      this.everExistedOnDisk = true;
-      return false;
-    }
-    return this.everExistedOnDisk;
+    return this.disk.isDeletedOnDisk();
   }
 
   getTransientSummary(): SessionSummary | null {
     if (this.ephemeral) return null;
     const file = this.sessionFile;
-    if (file && fs.existsSync(file)) {
-      this.everExistedOnDisk = true;
+    if ((file && fs.existsSync(file)) || this.disk.hasEverExisted()) {
+      if (file && fs.existsSync(file)) this.disk.isDeletedOnDisk();
       return null;
     }
-    // If the session previously existed on disk and was deleted externally (e.g. via pi CLI),
-    // never resurface it as a "New conversation" ghost row.
-    if (this.everExistedOnDisk) return null;
 
     // Never leak an empty, unprompted runtime into the sidebar history before the first message is sent.
     const entries = this.session.sessionManager.getEntries();
@@ -396,14 +308,14 @@ export class LiveSession {
     const alreadySubscribed = this.listeners.has(listener);
     this.listeners.add(listener);
     this.resetIdleTimer();
-    this.startFileWatcher();
+    this.disk.start();
     if (!alreadySubscribed) {
       listener({ type: "snapshot", snapshot: this.getSnapshot() });
     }
     return () => {
       this.listeners.delete(listener);
       if (this.listeners.size === 0) {
-        this.stopFileWatcher();
+        this.disk.stop();
         if (this.ephemeral && this.isAlive()) {
           // Grace period so transient reconnects survive while closing/refreshing the tab wipes RAM cleanly
           this.ephemeralDisconnectTimer = setTimeout(() => {
@@ -680,7 +592,7 @@ export class LiveSession {
           source: "interactive",
           preflightResult: () => {
             release();
-            if (!this.ephemeral && !this.everExistedOnDisk) {
+            if (!this.ephemeral && !this.disk.hasEverExisted()) {
               this.onSessionsChanged("first_prompt");
             }
           },
@@ -840,7 +752,7 @@ export class LiveSession {
         this.ui.pushNotice(`Compaction failed: ${msg}`, "warning");
       }
     } finally {
-      this.compactionWriteActive = false;
+      this.disk.setCompactionWriteActive(false);
       if (!this.ephemeral) {
         this.syncDiskWatermark();
         invalidateSessionFileCache(this.sessionFile);
@@ -866,7 +778,7 @@ export class LiveSession {
     if (!found) {
       throw new RuntimeError(`Model "${provider}/${modelId}" not found in Pi registry.`, 404);
     }
-    this.internalWriteDepth++;
+    this.disk.beginInternalWrite();
     try {
       await this.session.setModel(found);
       if (!this.ephemeral) {
@@ -875,7 +787,7 @@ export class LiveSession {
       }
       this.emitStateChanged();
     } finally {
-      this.internalWriteDepth = Math.max(0, this.internalWriteDepth - 1);
+      this.disk.endInternalWrite();
     }
   }
 
@@ -883,7 +795,7 @@ export class LiveSession {
     if (!(THINKING_LEVELS as readonly string[]).includes(level)) {
       throw new RuntimeError(`Invalid thinking level: ${level}`, 400);
     }
-    this.internalWriteDepth++;
+    this.disk.beginInternalWrite();
     try {
       this.session.setThinkingLevel(level);
       if (!this.ephemeral) {
@@ -892,7 +804,7 @@ export class LiveSession {
       }
       this.emitStateChanged();
     } finally {
-      this.internalWriteDepth = Math.max(0, this.internalWriteDepth - 1);
+      this.disk.endInternalWrite();
     }
   }
 
@@ -900,14 +812,14 @@ export class LiveSession {
     if (this.ephemeral) {
       throw new RuntimeError("Anonymous sessions cannot be renamed", 409, "ephemeral_session");
     }
-    this.internalWriteDepth++;
+    this.disk.beginInternalWrite();
     try {
       this.session.setSessionName(name.trim());
       this.syncDiskWatermark();
       invalidateSessionFileCache(this.sessionFile);
       this.onSessionsChanged("rename");
     } finally {
-      this.internalWriteDepth = Math.max(0, this.internalWriteDepth - 1);
+      this.disk.endInternalWrite();
     }
   }
 
@@ -1023,17 +935,14 @@ export class LiveSession {
   async dispose(): Promise<void> {
     if (this.closing) return;
     this.closing = true;
-    this.stopFileWatcher();
+    this.disk.stop();
     if (this.ephemeralDisconnectTimer) {
       clearTimeout(this.ephemeralDisconnectTimer);
       this.ephemeralDisconnectTimer = null;
     }
     this.ephemeralRoundDurations.clear();
     if (this.idleTimer) clearTimeout(this.idleTimer);
-    if (this.deltaWindowTimer) clearTimeout(this.deltaWindowTimer);
-    for (const timer of this.toolUpdateTimers.values()) clearTimeout(timer);
-    this.toolUpdateTimers.clear();
-    this.pendingToolOutputs.clear();
+    this.coalescer.dispose();
     this.ui.dispose();
     this.unsubscribeSdk?.();
     this.unsubscribeSdk = null;
@@ -1145,7 +1054,7 @@ export class LiveSession {
         if (delta) {
           // Keep server-side streamingMessage in sync for reconnect snapshots
           this.streamingMessage = applyAssistantDelta(this.streamingMessage, delta);
-          this.sendAssistantDelta(msgId, delta);
+          this.coalescer.sendAssistantDelta(msgId, delta);
         }
         break;
       }
@@ -1201,11 +1110,11 @@ export class LiveSession {
         if (existing) {
           existing.partialOutput = partialOutput;
         }
-        this.scheduleToolUpdateBroadcast(event.toolCallId, partialOutput);
+        this.coalescer.scheduleToolUpdate(event.toolCallId, partialOutput);
         break;
       }
       case "tool_execution_end": {
-        this.clearToolUpdateTimer(event.toolCallId);
+        this.coalescer.clearToolUpdate(event.toolCallId);
         this.activeTools.delete(event.toolCallId);
         const resultText = extractToolUpdateText(event.result);
         this.emit({
@@ -1224,13 +1133,13 @@ export class LiveSession {
       case "compaction_start": {
         this.startedAt ??= Date.now();
         this.lastError = undefined;
-        this.compactionWriteActive = true;
+        this.disk.setCompactionWriteActive(true);
         this.broadcastRuntime();
         this.emitStateChanged();
         break;
       }
       case "compaction_end": {
-        this.compactionWriteActive = false;
+        this.disk.setCompactionWriteActive(false);
         if (!this.ephemeral) {
           this.syncDiskWatermark();
           invalidateSessionFileCache(this.sessionFile);
@@ -1310,86 +1219,8 @@ export class LiveSession {
     this.broadcastRuntime();
   }
 
-  /**
-   * Mirrors `pi-web/lib/agent-event-stream.ts`:
-   * - `*_start` / `*_end` flush any buffered delta and emit immediately (0ms).
-   * - The first `*_delta` after a quiet window emits immediately (0ms first-token latency)
-   *   and opens a 33ms coalescing window for rapid subsequent tokens of the same block.
-   */
-  private sendAssistantDelta(messageId: string, delta: AssistantDeltaEvent): void {
-    if (!isCoalesceableDelta(delta)) {
-      this.flushPendingDelta();
-      this.emit({ type: "message_delta", messageId, delta });
-      return;
-    }
-
-    if (!this.deltaWindowTimer) {
-      this.emit({ type: "message_delta", messageId, delta });
-      this.deltaWindowTimer = setTimeout(() => this.endDeltaWindow(), MESSAGE_UPDATE_COALESCE_MS);
-      return;
-    }
-
-    if (
-      this.pendingDelta &&
-      this.pendingDelta.messageId === messageId &&
-      this.pendingDelta.delta.type === delta.type &&
-      this.pendingDelta.delta.contentIndex === delta.contentIndex
-    ) {
-      this.pendingDelta = {
-        messageId,
-        delta: {
-          ...this.pendingDelta.delta,
-          ...delta,
-          delta: this.pendingDelta.delta.delta + delta.delta,
-        } as CoalesceableDelta,
-      };
-      return;
-    }
-
-    this.flushPendingDelta();
-    this.pendingDelta = { messageId, delta };
-  }
-
-  private endDeltaWindow(): void {
-    this.deltaWindowTimer = null;
-    if (!this.pendingDelta) return;
-    const item = this.pendingDelta;
-    this.pendingDelta = null;
-    this.emit({ type: "message_delta", messageId: item.messageId, delta: item.delta });
-    this.deltaWindowTimer = setTimeout(() => this.endDeltaWindow(), MESSAGE_UPDATE_COALESCE_MS);
-  }
-
   private flushPendingDelta(): void {
-    if (this.deltaWindowTimer) {
-      clearTimeout(this.deltaWindowTimer);
-      this.deltaWindowTimer = null;
-    }
-    if (this.pendingDelta) {
-      const item = this.pendingDelta;
-      this.pendingDelta = null;
-      this.emit({ type: "message_delta", messageId: item.messageId, delta: item.delta });
-    }
-  }
-
-  private scheduleToolUpdateBroadcast(toolCallId: string, partialOutput: string): void {
-    this.pendingToolOutputs.set(toolCallId, partialOutput);
-    if (this.toolUpdateTimers.has(toolCallId)) return;
-    const timer = setTimeout(() => {
-      this.toolUpdateTimers.delete(toolCallId);
-      const output = this.pendingToolOutputs.get(toolCallId);
-      this.pendingToolOutputs.delete(toolCallId);
-      if (output !== undefined) {
-        this.emit({ type: "tool_execution_update", toolCallId, partialOutput: output });
-      }
-    }, TOOL_UPDATE_COALESCE_MS);
-    this.toolUpdateTimers.set(toolCallId, timer);
-  }
-
-  private clearToolUpdateTimer(toolCallId: string): void {
-    const timer = this.toolUpdateTimers.get(toolCallId);
-    if (timer) clearTimeout(timer);
-    this.toolUpdateTimers.delete(toolCallId);
-    this.pendingToolOutputs.delete(toolCallId);
+    this.coalescer.flushDelta();
   }
 
   private emitTodosIfChanged(): void {

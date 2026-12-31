@@ -3,7 +3,7 @@ import { SessionManager } from "@earendil-works/pi-coding-agent";
 import { folderLabelFromPath } from "../shared/content.js";
 import type { SessionDetailResponse } from "../shared/contracts.js";
 import { getDefaultLocalModel } from "./local-models.js";
-import { RuntimeError } from "./runtime/errors.js";
+import { RuntimeError } from "./errors.js";
 import type { SessionRuntimeManager } from "./runtime/runtime-manager.js";
 import { getProjectTrustInfo } from "./security.js";
 import {

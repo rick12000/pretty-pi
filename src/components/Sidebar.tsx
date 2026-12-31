@@ -17,10 +17,10 @@ import {
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { folderLabelFromPath, isSessionActive } from "@shared/content";
 import type { SessionSearchResult, SessionSummary } from "@shared/contracts";
-import { api } from "../../api";
-import logoFull from "../../assets/logo-full.png";
-import { relativeTime } from "../../lib/format";
-import { useEscapeKey } from "../../lib/ui-hooks";
+import { api } from "../api";
+import logoFull from "../assets/logo-full.png";
+import { relativeTime } from "../lib/format";
+import { useEscapeKey } from "../lib/ui-hooks";
 
 interface Props {
   sessions: SessionSummary[];

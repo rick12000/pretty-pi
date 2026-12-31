@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import path from "node:path";
-import { RuntimeError } from "./runtime/errors.js";
+import { RuntimeError } from "./errors.js";
 import { applySecurityHeaders, isExistingPathWithinRoots } from "./security.js";
 
 const MAX_BODY_BYTES = 16 * 1024 * 1024; // 16 MB for image attachments

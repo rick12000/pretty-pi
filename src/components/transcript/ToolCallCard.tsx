@@ -13,7 +13,7 @@ import {
 import { memo, useEffect, useMemo, useState } from "react";
 import { extractTextFromRawContent, safeDataImageUrl } from "@shared/content";
 import type { ActiveToolExecution, DisplayMessage } from "@shared/contracts";
-import { AnsiView } from "../markdown/AnsiView";
+import { AnsiView } from "../ui/AnsiView";
 
 interface Props {
   toolCallId: string;
