@@ -220,6 +220,7 @@ export const TranscriptView = memo(function TranscriptView({
               <img
                 src={ephemeral ? logoIconDark : logoIcon}
                 alt={ephemeral ? "Ephemeral chat" : "Pretty Pi"}
+                decoding="async"
                 draggable={false}
                 className="block h-24 w-auto mx-auto object-contain mb-3 select-none"
               />
@@ -416,7 +417,7 @@ export const TranscriptView = memo(function TranscriptView({
         <button
           type="button"
           onClick={() => scrollToBottom(true)}
-          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-strong)] shadow-lg hover:bg-[var(--bg-hover)] transition-all"
+          className="absolute bottom-4 left-1/2 -translate-x-1/2 z-20 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full text-xs font-medium bg-[var(--bg-elevated)] text-[var(--text-primary)] border border-[var(--border-strong)] shadow-lg hover:bg-[var(--bg-hover)] transition-colors"
         >
           <ArrowDown className="w-3.5 h-3.5" />
           <span>{isRunning ? "Follow live output" : "Jump to latest"}</span>

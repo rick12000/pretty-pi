@@ -1,5 +1,5 @@
 import { Globe, Paperclip, ShieldCheck, X } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { isSessionActive } from "@shared/content";
 import type {
   ContextUsageInfo,
@@ -23,6 +23,22 @@ import { useComposerAutocomplete } from "./useComposerAutocomplete";
 import { useImageAttachments } from "./useImageAttachments";
 
 export type { SessionTokenTotals };
+
+const RunElapsedBadge = memo(function RunElapsedBadge({ startedAt }: { startedAt: number }) {
+  const [nowTick, setNowTick] = useState(() => Date.now());
+
+  useEffect(() => {
+    setNowTick(Date.now());
+    const timer = setInterval(() => setNowTick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [startedAt]);
+
+  return (
+    <span className="inline-flex items-center px-1.5 py-1 text-[11px] font-mono tabular-nums text-[var(--text-muted)] shrink-0">
+      {formatRunElapsed(startedAt, nowTick)}
+    </span>
+  );
+});
 
 interface Props {
   sessionId: string | null;
@@ -59,7 +75,7 @@ interface Props {
   onCompact: () => Promise<void>;
 }
 
-export function Composer({
+export const Composer = memo(function Composer({
   sessionId,
   draft,
   onDraftChange,
@@ -91,7 +107,6 @@ export function Composer({
 }: Props) {
   const [behavior, setBehavior] = useState<RunningSendBehavior>(defaultRunningBehavior);
   const [sending, setSending] = useState(false);
-  const [nowTick, setNowTick] = useState(Date.now());
 
   const internalTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const textareaRef = externalTextareaRef ?? internalTextareaRef;
@@ -102,13 +117,6 @@ export function Composer({
   const ac = useComposerAutocomplete(sessionId, draft, onDraftChange, textareaRef);
 
   useEffect(() => setBehavior(defaultRunningBehavior), [defaultRunningBehavior]);
-
-  useEffect(() => {
-    if (!isRunning || !runtime.startedAt) return;
-    setNowTick(Date.now());
-    const timer = setInterval(() => setNowTick(Date.now()), 1000);
-    return () => clearInterval(timer);
-  }, [isRunning, runtime.startedAt]);
 
   useLayoutEffect(() => {
     const el = textareaRef.current;
@@ -371,11 +379,7 @@ export function Composer({
               onCompact={onCompact}
             />
 
-            {isRunning && runtime.startedAt && (
-              <span className="inline-flex items-center px-1.5 py-1 text-[11px] font-mono tabular-nums text-[var(--text-muted)] shrink-0">
-                {formatRunElapsed(runtime.startedAt, nowTick)}
-              </span>
-            )}
+            {isRunning && runtime.startedAt && <RunElapsedBadge startedAt={runtime.startedAt} />}
           </div>
 
           <div className="flex items-center gap-2 ml-auto shrink-0">
@@ -396,4 +400,4 @@ export function Composer({
       </div>
     </div>
   );
-}
+});

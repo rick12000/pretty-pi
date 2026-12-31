@@ -43,7 +43,7 @@ export function SendSplitButton({
   return (
     <div ref={containerRef} className="relative">
       <div
-        className={`inline-flex items-stretch h-8 rounded-lg transition-all ${
+        className={`inline-flex items-stretch h-8 rounded-lg overflow-hidden transition-colors ${
           isRunning && behavior === "steer"
             ? "bg-[var(--steer)] text-white"
             : canSend

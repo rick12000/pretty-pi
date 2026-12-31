@@ -2,6 +2,8 @@
 
 :root,
 html.dark {
+  --default-transition-duration: 50ms;
+  --default-transition-timing-function: cubic-bezier(0, 0, 0.2, 1);
   color-scheme: dark;
   --bg-canvas: #0d0f12;
   --bg-sidebar: #111418;
@@ -320,19 +322,42 @@ html.light .hljs-deletion {
 }
 
 @keyframes piIceShift {
-  0% {
-    background-position: 0% 50%;
+  0%,
+  100% {
+    transform: translate3d(0%, 0, 0);
   }
   50% {
-    background-position: 100% 50%;
-  }
-  100% {
-    background-position: 0% 50%;
+    transform: translate3d(-61.54%, 0, 0);
   }
 }
 
-/* Soft animated ice-blue → sky-blue → periwinkle gradient matching the glassy logo */
+/* Soft animated ice-blue → sky-blue → periwinkle gradient matching the glassy logo.
+   Animated via GPU-composited translate3d on ::before to avoid 60fps main-thread repaints. */
+.pi-ice-surface,
+.pi-ice-send {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+}
+
+.pi-ice-surface::before,
+.pi-ice-send::before {
+  content: "";
+  position: absolute;
+  top: -80%;
+  bottom: -80%;
+  left: 0;
+  width: 260%;
+  z-index: -1;
+  pointer-events: none;
+  will-change: transform;
+}
+
 .pi-ice-surface {
+  color: #dbeeff;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+}
+.pi-ice-surface::before {
   background-image: linear-gradient(
     115deg,
     rgba(135, 208, 255, 0.22),
@@ -340,12 +365,12 @@ html.light .hljs-deletion {
     rgba(176, 138, 255, 0.22),
     rgba(135, 208, 255, 0.22)
   );
-  background-size: 260% 260%;
   animation: piIceShift 7s ease-in-out infinite;
-  color: #dbeeff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
 }
 .pi-ice-surface:hover {
+  color: #f0f8ff;
+}
+.pi-ice-surface:hover::before {
   background-image: linear-gradient(
     115deg,
     rgba(135, 208, 255, 0.32),
@@ -353,9 +378,12 @@ html.light .hljs-deletion {
     rgba(176, 138, 255, 0.32),
     rgba(135, 208, 255, 0.32)
   );
-  color: #f0f8ff;
 }
 html.light .pi-ice-surface {
+  color: #25408f;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
+}
+html.light .pi-ice-surface::before {
   background-image: linear-gradient(
     115deg,
     rgba(110, 195, 248, 0.24),
@@ -363,10 +391,11 @@ html.light .pi-ice-surface {
     rgba(166, 122, 248, 0.24),
     rgba(110, 195, 248, 0.24)
   );
-  color: #25408f;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.55);
 }
 html.light .pi-ice-surface:hover {
+  color: #1a2f6e;
+}
+html.light .pi-ice-surface:hover::before {
   background-image: linear-gradient(
     115deg,
     rgba(110, 195, 248, 0.34),
@@ -374,7 +403,6 @@ html.light .pi-ice-surface:hover {
     rgba(166, 122, 248, 0.34),
     rgba(110, 195, 248, 0.34)
   );
-  color: #1a2f6e;
 }
 
 .pi-ice-border {
@@ -392,6 +420,12 @@ html.light .pi-ice-divider {
 
 /* Vibrant animated ice-blue gradient for the active Send button */
 .pi-ice-send {
+  color: #ffffff;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.32),
+    0 2px 10px rgba(114, 152, 246, 0.28);
+}
+.pi-ice-send::before {
   background-image: linear-gradient(
     115deg,
     #5cbdf2,
@@ -399,13 +433,13 @@ html.light .pi-ice-divider {
     #9f7df5,
     #5cbdf2
   );
-  background-size: 260% 260%;
   animation: piIceShift 5.5s ease-in-out infinite;
-  color: #ffffff;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.32),
-    0 2px 10px rgba(114, 152, 246, 0.28);
 }
-.pi-ice-send:hover {
-  filter: brightness(1.06);
+
+@media (prefers-reduced-motion: reduce) {
+  .pi-ice-surface::before,
+  .pi-ice-send::before,
+  .animate-pulse-dot {
+    animation: none;
+  }
 }

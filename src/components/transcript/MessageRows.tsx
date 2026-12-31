@@ -182,6 +182,55 @@ export const UserMessageRow = memo(function UserMessageRow({
   );
 });
 
+interface AssistantMessageRowProps {
+  msg: DisplayMessage;
+  isLive: boolean;
+  sessionRunning: boolean;
+  ephemeral: boolean;
+  roundEndCopyText?: string;
+  roundDurationMs?: number;
+  showRoundFooter: boolean;
+  toolResultsById: ReadonlyMap<string, DisplayMessage>;
+  activeToolsById: ReadonlyMap<string, ActiveToolExecution>;
+  onOpenLightbox: (src: string) => void;
+  onForkAtResponse: (msg: DisplayMessage) => void;
+}
+
+function areAssistantRowsEqual(
+  prev: AssistantMessageRowProps,
+  next: AssistantMessageRowProps,
+): boolean {
+  if (
+    prev.msg !== next.msg ||
+    prev.isLive !== next.isLive ||
+    prev.sessionRunning !== next.sessionRunning ||
+    prev.ephemeral !== next.ephemeral ||
+    prev.roundEndCopyText !== next.roundEndCopyText ||
+    prev.roundDurationMs !== next.roundDurationMs ||
+    prev.showRoundFooter !== next.showRoundFooter ||
+    prev.onOpenLightbox !== next.onOpenLightbox ||
+    prev.onForkAtResponse !== next.onForkAtResponse
+  ) {
+    return false;
+  }
+  if (
+    prev.toolResultsById === next.toolResultsById &&
+    prev.activeToolsById === next.activeToolsById
+  ) {
+    return true;
+  }
+  for (const block of next.msg.content) {
+    if (block.type !== "toolCall") continue;
+    if (
+      prev.toolResultsById.get(block.toolCallId) !== next.toolResultsById.get(block.toolCallId) ||
+      prev.activeToolsById.get(block.toolCallId) !== next.activeToolsById.get(block.toolCallId)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 export const AssistantMessageRow = memo(function AssistantMessageRow({
   msg,
   isLive,
@@ -194,19 +243,7 @@ export const AssistantMessageRow = memo(function AssistantMessageRow({
   activeToolsById,
   onOpenLightbox,
   onForkAtResponse,
-}: {
-  msg: DisplayMessage;
-  isLive: boolean;
-  sessionRunning: boolean;
-  ephemeral: boolean;
-  roundEndCopyText?: string;
-  roundDurationMs?: number;
-  showRoundFooter: boolean;
-  toolResultsById: ReadonlyMap<string, DisplayMessage>;
-  activeToolsById: ReadonlyMap<string, ActiveToolExecution>;
-  onOpenLightbox: (src: string) => void;
-  onForkAtResponse: (msg: DisplayMessage) => void;
-}) {
+}: AssistantMessageRowProps) {
   const isAborted = msg.stopReason === "aborted";
   const isError = msg.stopReason === "error" && Boolean(msg.errorMessage);
   const hasContent = msg.content.length > 0 || isError || isAborted;
@@ -302,4 +339,4 @@ export const AssistantMessageRow = memo(function AssistantMessageRow({
       )}
     </div>
   );
-});
+}, areAssistantRowsEqual);

@@ -27,7 +27,7 @@ import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
 import { memo, useMemo } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -130,6 +130,50 @@ interface Props {
 const REMARK_PLUGINS = [remarkGfm, remarkMath];
 const REHYPE_PLUGINS = [rehypeKatex];
 
+const MARKDOWN_COMPONENTS: Components = {
+  pre({ children }) {
+    return <>{children}</>;
+  },
+  code({ className: codeClass, children, ...props }) {
+    const match = /language-([\w+-]+)/.exec(codeClass || "");
+    const raw = String(children).replace(/\n$/, "");
+    const isBlock = Boolean(match) || raw.includes("\n");
+    if (isBlock) {
+      return <CodeBlock language={match?.[1] || ""} code={raw} />;
+    }
+    return (
+      <code className={codeClass} {...props}>
+        {children}
+      </code>
+    );
+  },
+  a({ href, children, ...props }) {
+    return (
+      <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
+        {children}
+      </a>
+    );
+  },
+  img({ src, alt }) {
+    const safeSrc =
+      typeof src === "string" &&
+      /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(src)
+        ? src
+        : "";
+    if (!safeSrc) {
+      return alt ? <span className="text-xs text-[var(--text-muted)]">[{alt}]</span> : null;
+    }
+    return (
+      <img
+        src={safeSrc}
+        alt={alt ?? ""}
+        decoding="async"
+        className="max-h-96 rounded-lg border border-[var(--border-subtle)]"
+      />
+    );
+  },
+};
+
 export const MarkdownRenderer = memo(function MarkdownRenderer({ content, className = "" }: Props) {
   const normalized = useMemo(() => normalizeMathDelimiters(content), [content]);
 
@@ -138,50 +182,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, classN
       <ReactMarkdown
         remarkPlugins={REMARK_PLUGINS}
         rehypePlugins={REHYPE_PLUGINS}
-        components={{
-          pre({ children }) {
-            return <>{children}</>;
-          },
-          code({ className: codeClass, children, ...props }) {
-            const match = /language-([\w+-]+)/.exec(codeClass || "");
-            const raw = String(children).replace(/\n$/, "");
-            const isBlock = Boolean(match) || raw.includes("\n");
-            if (isBlock) {
-              return <CodeBlock language={match?.[1] || ""} code={raw} />;
-            }
-            return (
-              <code className={codeClass} {...props}>
-                {children}
-              </code>
-            );
-          },
-          a({ href, children, ...props }) {
-            return (
-              <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
-                {children}
-              </a>
-            );
-          },
-          img({ src, alt }) {
-            const safeSrc =
-              typeof src === "string" &&
-              /^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(src)
-                ? src
-                : "";
-            if (!safeSrc) {
-              return alt ? (
-                <span className="text-xs text-[var(--text-muted)]">[{alt}]</span>
-              ) : null;
-            }
-            return (
-              <img
-                src={safeSrc}
-                alt={alt ?? ""}
-                className="max-h-96 rounded-lg border border-[var(--border-subtle)]"
-              />
-            );
-          },
-        }}
+        components={MARKDOWN_COMPONENTS}
       >
         {normalized}
       </ReactMarkdown>

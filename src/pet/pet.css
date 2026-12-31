@@ -14,6 +14,7 @@
   bottom: 0;
   height: 92px;
   overflow: hidden;
+  contain: layout style paint;
   pointer-events: none;
   opacity: 0;
   transform: translate3d(0, 3px, 0);

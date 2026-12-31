@@ -19,7 +19,7 @@ export function useComposerAutocomplete(
   const [activeMenuIndex, setActiveMenuIndex] = useState(0);
 
   useEffect(() => {
-    setCommandMenuDismissed(false);
+    setCommandMenuDismissed((prev) => (prev ? false : prev));
   }, [sessionId, draft]);
 
   useEffect(() => {
@@ -66,12 +66,12 @@ export function useComposerAutocomplete(
 
   useEffect(() => {
     if (!sessionId || !slashMatch || slashMatch.kind !== "arg") {
-      setArgCompletions([]);
+      setArgCompletions((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     const cmd = commands.find((c) => c.name === slashMatch.commandName && c.source === "extension");
     if (!cmd) {
-      setArgCompletions([]);
+      setArgCompletions((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     const timer = setTimeout(() => {
@@ -81,14 +81,14 @@ export function useComposerAutocomplete(
           setArgCompletions(res.items);
           setActiveMenuIndex(0);
         })
-        .catch(() => setArgCompletions([]));
+        .catch(() => setArgCompletions((prev) => (prev.length === 0 ? prev : [])));
     }, 100);
     return () => clearTimeout(timer);
   }, [sessionId, slashMatch, commands]);
 
   useEffect(() => {
     if (!sessionId || !atMatch) {
-      setFileSuggestions([]);
+      setFileSuggestions((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     const timer = setTimeout(() => {
@@ -98,7 +98,7 @@ export function useComposerAutocomplete(
           setFileSuggestions(res.files);
           setActiveMenuIndex(0);
         })
-        .catch(() => setFileSuggestions([]));
+        .catch(() => setFileSuggestions((prev) => (prev.length === 0 ? prev : [])));
     }, 100);
     return () => clearTimeout(timer);
   }, [sessionId, atMatch]);
@@ -115,7 +115,7 @@ export function useComposerAutocomplete(
           : 0;
 
   useEffect(() => {
-    setActiveMenuIndex(0);
+    setActiveMenuIndex((prev) => (prev === 0 ? prev : 0));
   }, [activeCompletionCount]);
 
   const acceptCompletion = useCallback(

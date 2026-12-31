@@ -199,6 +199,7 @@ export const Sidebar = memo(function Sidebar({
         <img
           src={logoFull}
           alt="Pretty Pi"
+          decoding="async"
           draggable={false}
           className="h-5 w-auto object-contain select-none"
         />
@@ -335,7 +336,7 @@ export const Sidebar = memo(function Sidebar({
                           onMouseLeave={() => {
                             if (isMenuOpen) scheduleMenuClose(session.id);
                           }}
-                          className={`relative group h-8 flex items-center gap-1.5 px-2 rounded-lg cursor-pointer transition-all duration-200 ${
+                          className={`relative group h-8 flex items-center gap-1.5 px-2 rounded-lg cursor-pointer transition-colors ${
                             isHighlighted
                               ? "bg-[var(--accent-soft)] text-[var(--text-primary)] shadow-[inset_0_0_0_1.5px_var(--accent)]"
                               : isActive
@@ -394,7 +395,7 @@ export const Sidebar = memo(function Sidebar({
                           {!isRenaming && (
                             <div className="relative w-7 h-6 flex items-center justify-end shrink-0">
                               <span
-                                className={`text-[10px] font-mono tabular-nums text-[var(--text-muted)] transition-opacity duration-100 pointer-events-none ${
+                                className={`text-[10px] font-mono tabular-nums text-[var(--text-muted)] transition-opacity pointer-events-none ${
                                   isMenuOpen ? "opacity-0" : "group-hover:opacity-0"
                                 }`}
                               >
@@ -407,7 +408,7 @@ export const Sidebar = memo(function Sidebar({
                                   cancelScheduledMenuClose();
                                   setMenuSessionId((cur) => (cur === session.id ? null : session.id));
                                 }}
-                                className={`absolute inset-0 flex items-center justify-center rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-opacity duration-100 ${
+                                className={`absolute inset-0 flex items-center justify-center rounded-md text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)] transition-opacity ${
                                   isMenuOpen
                                     ? "opacity-100 bg-[var(--bg-hover)] text-[var(--text-primary)]"
                                     : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"

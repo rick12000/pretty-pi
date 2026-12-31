@@ -56,8 +56,36 @@ function IncognitoIcon({ className = "w-[18px] h-[18px]" }: { className?: string
 }
 
 const DRAFT_STORAGE_PREFIX = "pretty-pi:draft:";
+const DRAFT_SAVE_DEBOUNCE_MS = 200;
+const EMPTY_FAVORITE_MODELS: string[] = [];
+const pendingDraftWrites = new Map<string, string>();
+let draftFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function persistDraftNow(key: string, value: string): void {
+  try {
+    if (!value) localStorage.removeItem(`${DRAFT_STORAGE_PREFIX}${key}`);
+    else localStorage.setItem(`${DRAFT_STORAGE_PREFIX}${key}`, value);
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function flushPendingDrafts(): void {
+  if (draftFlushTimer !== null) {
+    clearTimeout(draftFlushTimer);
+    draftFlushTimer = null;
+  }
+  if (pendingDraftWrites.size === 0) return;
+  for (const [key, value] of pendingDraftWrites) {
+    persistDraftNow(key, value);
+  }
+  pendingDraftWrites.clear();
+}
 
 function loadDraft(key: string): string {
+  if (pendingDraftWrites.has(key)) {
+    return pendingDraftWrites.get(key) ?? "";
+  }
   try {
     return localStorage.getItem(`${DRAFT_STORAGE_PREFIX}${key}`) ?? "";
   } catch {
@@ -66,12 +94,14 @@ function loadDraft(key: string): string {
 }
 
 function saveDraft(key: string, value: string): void {
-  try {
-    if (!value) localStorage.removeItem(`${DRAFT_STORAGE_PREFIX}${key}`);
-    else localStorage.setItem(`${DRAFT_STORAGE_PREFIX}${key}`, value);
-  } catch {
-    // ignore storage quota errors
-  }
+  pendingDraftWrites.delete(key);
+  persistDraftNow(key, value);
+}
+
+function scheduleSaveDraft(key: string, value: string): void {
+  pendingDraftWrites.set(key, value);
+  if (draftFlushTimer !== null) return;
+  draftFlushTimer = setTimeout(flushPendingDrafts, DRAFT_SAVE_DEBOUNCE_MS);
 }
 
 function omitKey(prev: Record<string, string>, key: string): Record<string, string> {
@@ -164,7 +194,8 @@ export function App() {
   activeEphemeralIdRef.current = activeSessionIsEphemeral ? activeSessionId : null;
 
   useEffect(() => {
-    const onBeforeUnload = () => {
+    const onUnload = () => {
+      flushPendingDrafts();
       const id = activeEphemeralIdRef.current;
       if (!id) return;
       try {
@@ -173,8 +204,12 @@ export function App() {
         // ignore
       }
     };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => window.removeEventListener("beforeunload", onBeforeUnload);
+    window.addEventListener("beforeunload", onUnload);
+    window.addEventListener("pagehide", flushPendingDrafts);
+    return () => {
+      window.removeEventListener("beforeunload", onUnload);
+      window.removeEventListener("pagehide", flushPendingDrafts);
+    };
   }, []);
 
   const disposeCurrentEphemeralIfAny = useCallback(() => {
@@ -223,10 +258,12 @@ export function App() {
   const setCurrentDraft = useCallback(
     (value: string) => {
       setDrafts((prev) => ({ ...prev, [draftKey]: value }));
-      if (!isDraftPersistenceBlocked) saveDraft(draftKey, value);
+      if (!isDraftPersistenceBlocked) scheduleSaveDraft(draftKey, value);
     },
     [draftKey, isDraftPersistenceBlocked],
   );
+  const setCurrentDraftRef = useRef(setCurrentDraft);
+  setCurrentDraftRef.current = setCurrentDraft;
 
   const handleStartNewConversation = useCallback(
     (cwd?: string) => {
@@ -424,7 +461,9 @@ export function App() {
       workspace.settings?.defaultCwd,
       workspace.upsertSession,
       workspace.refreshSessions,
-      sessionState,
+      sessionState.runtime,
+      sessionState.addOptimisticUserMessage,
+      sessionState.removeOptimisticUserMessage,
       pendingModel,
       pendingThinking,
     ],
@@ -441,20 +480,184 @@ export function App() {
       setActiveSessionId(res.sessionId);
       void workspace.refreshSessions();
     },
-    [workspace],
+    [workspace.upsertSession, workspace.refreshSessions],
   );
 
   const handleEditMessage = useCallback(
     (msg: DisplayMessage) =>
       void runAction(async () => {
-        if (!activeSessionId) return;
-        const res = await api.navigateTree(activeSessionId, msg.id);
+        const sid = activeSessionIdRef.current;
+        if (!sid) return;
+        const res = await api.navigateTree(sid, msg.id);
         if (!res.cancelled) {
-          setCurrentDraft(res.editorText ?? extractTextFromRawContent(msg.content));
+          setCurrentDraftRef.current(res.editorText ?? extractTextFromRawContent(msg.content));
           await sessionState.reloadTranscript(res.detail.leafId);
         }
       }),
-    [activeSessionId, runAction, setCurrentDraft, sessionState],
+    [runAction, sessionState.reloadTranscript],
+  );
+
+  const handleForkFromMessage = useCallback(
+    (m: DisplayMessage) =>
+      void runAction(async () => {
+        const sid = activeSessionIdRef.current;
+        if (!sid) return;
+        openForkedSession(await api.forkSession(sid, { beforeEntryId: m.id }));
+      }),
+    [runAction, openForkedSession],
+  );
+
+  const handleForkAtResponse = useCallback(
+    (m: DisplayMessage) =>
+      void runAction(async () => {
+        const sid = activeSessionIdRef.current;
+        if (!sid) return;
+        openForkedSession(await api.forkSession(sid, { atEntryId: m.id }));
+      }),
+    [runAction, openForkedSession],
+  );
+
+  const handleSwitchBranch = useCallback(
+    (leaf: string) =>
+      void runAction(async () => {
+        const sid = activeSessionIdRef.current;
+        if (!sid) return;
+        await api.navigateTree(sid, leaf);
+        await sessionState.reloadTranscript(leaf);
+      }),
+    [runAction, sessionState.reloadTranscript],
+  );
+
+  const handleOpenDirectoryPicker = useCallback(() => setDirPickerOpen(true), []);
+  const handleOpenSearch = useCallback(() => setSearchOpen(true), []);
+  const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
+  const handleCollapseSidebar = useCallback(() => setSidebarOpen(false), []);
+
+  const handleRenameSession = useCallback(
+    async (id: string, name: string) => {
+      await api.patchSession(id, { name });
+      await workspace.refreshSessions();
+    },
+    [workspace.refreshSessions],
+  );
+
+  const handleArchiveSession = useCallback(
+    async (id: string, archived: boolean) => {
+      await api.patchSession(id, { archived });
+      await workspace.refreshSessions();
+    },
+    [workspace.refreshSessions],
+  );
+
+  const handleForkSession = useCallback(
+    (id: string) => runAction(async () => openForkedSession(await api.forkSession(id, {}))),
+    [runAction, openForkedSession],
+  );
+
+  const handleDeleteSession = useCallback(
+    async (id: string) => {
+      await api.deleteSession(id);
+      evictSessionDetail(id);
+      saveDraft(id, "");
+      setActiveSessionId((cur) => (cur === id ? null : cur));
+      await workspace.refreshSessions();
+    },
+    [workspace.refreshSessions],
+  );
+
+  const favoriteModelsRef = useRef<string[]>(workspace.settings?.favoriteModels ?? []);
+  favoriteModelsRef.current = workspace.settings?.favoriteModels ?? [];
+  const handleToggleFavoriteModel = useCallback(
+    (modelKey: string) => {
+      const current = favoriteModelsRef.current;
+      const next = current.includes(modelKey)
+        ? current.filter((k) => k !== modelKey)
+        : [...current, modelKey];
+      void workspace.updateSettings({ favoriteModels: next });
+    },
+    [workspace.updateSettings],
+  );
+
+  const handleToggleNoWebAccess = useCallback(() => setDraftNoWebAccess((v) => !v), []);
+  const handleToggleNoCommandGate = useCallback(() => setDraftNoCommandGate((v) => !v), []);
+  const handleChangeRunningBehavior = useCallback(
+    (nextBehavior: RunningSendBehavior) => {
+      void workspace.updateSettings({ defaultRunningBehavior: nextBehavior });
+    },
+    [workspace.updateSettings],
+  );
+
+  const handleStop = useCallback(
+    () =>
+      runAction(async () => {
+        const sid = activeSessionIdRef.current;
+        if (sid) await api.stopSession(sid);
+      }),
+    [runAction],
+  );
+
+  const handleRemoveQueued = useCallback(
+    (queueId: string) =>
+      runAction(async () => {
+        const sid = activeSessionIdRef.current;
+        if (sid) await api.removeQueuedPrompt(sid, queueId);
+      }),
+    [runAction],
+  );
+
+  const modelsRef = useRef(workspace.models);
+  modelsRef.current = workspace.models;
+  const pendingThinkingRef = useRef(pendingThinking);
+  pendingThinkingRef.current = pendingThinking;
+
+  const handleSelectModel = useCallback(
+    (provider: string, id: string) =>
+      runAction(async () => {
+        const sid = activeSessionIdRef.current;
+        if (sid) {
+          const res = await api.setModel(sid, provider, id);
+          sessionState.applyModelState({
+            model: res.model,
+            thinkingLevel: res.thinkingLevel,
+          });
+        } else {
+          setPendingModel({ provider, id });
+          const info = modelsRef.current.find((m) => m.provider === provider && m.id === id);
+          if (info) {
+            const supported = info.supportedThinkingLevels;
+            const curPendingThinking = pendingThinkingRef.current;
+            if (info.defaultThinking && supported.includes(info.defaultThinking)) {
+              setPendingThinking(info.defaultThinking);
+            } else if (curPendingThinking && !supported.includes(curPendingThinking)) {
+              setPendingThinking(supported[supported.length - 1] ?? "off");
+            }
+          }
+        }
+      }),
+    [runAction, sessionState.applyModelState],
+  );
+
+  const handleSelectThinking = useCallback(
+    (level: ThinkingLevel) =>
+      runAction(async () => {
+        const sid = activeSessionIdRef.current;
+        if (sid) {
+          const res = await api.setThinkingLevel(sid, level);
+          sessionState.applyModelState({ thinkingLevel: res.thinkingLevel });
+        } else {
+          setPendingThinking(level);
+        }
+      }),
+    [runAction, sessionState.applyModelState],
+  );
+
+  const handleCompact = useCallback(
+    () =>
+      runAction(async () => {
+        const sid = activeSessionIdRef.current;
+        if (sid) await api.compactSession(sid);
+      }),
+    [runAction],
   );
 
   const handleCustomResize = useCallback(
@@ -575,28 +778,14 @@ export function App() {
           revealRequest={sidebarRevealRequest}
           onSelectSession={handleSelectSession}
           onNewSession={handleStartNewConversation}
-          onOpenDirectoryPicker={() => setDirPickerOpen(true)}
-          onOpenSearch={() => setSearchOpen(true)}
-          onRenameSession={async (id, name) => {
-            await api.patchSession(id, { name });
-            await workspace.refreshSessions();
-          }}
-          onArchiveSession={async (id, archived) => {
-            await api.patchSession(id, { archived });
-            await workspace.refreshSessions();
-          }}
-          onForkSession={(id) =>
-            runAction(async () => openForkedSession(await api.forkSession(id, {})))
-          }
-          onDeleteSession={async (id) => {
-            await api.deleteSession(id);
-            evictSessionDetail(id);
-            saveDraft(id, "");
-            setActiveSessionId((cur) => (cur === id ? null : cur));
-            await workspace.refreshSessions();
-          }}
-          onOpenSettings={() => setSettingsOpen(true)}
-          onCollapseSidebar={() => setSidebarOpen(false)}
+          onOpenDirectoryPicker={handleOpenDirectoryPicker}
+          onOpenSearch={handleOpenSearch}
+          onRenameSession={handleRenameSession}
+          onArchiveSession={handleArchiveSession}
+          onForkSession={handleForkSession}
+          onDeleteSession={handleDeleteSession}
+          onOpenSettings={handleOpenSettings}
+          onCollapseSidebar={handleCollapseSidebar}
           footerAction={petFooterAction}
         />
       )}
@@ -683,25 +872,9 @@ export function App() {
             scrollContainerRef={scrollContainerRef}
             turnElementMapRef={turnElementMapRef}
             onEditMessage={handleEditMessage}
-            onForkFromMessage={(m) =>
-              void runAction(async () => {
-                if (!activeSessionId) return;
-                openForkedSession(await api.forkSession(activeSessionId, { beforeEntryId: m.id }));
-              })
-            }
-            onForkAtResponse={(m) =>
-              void runAction(async () => {
-                if (!activeSessionId) return;
-                openForkedSession(await api.forkSession(activeSessionId, { atEntryId: m.id }));
-              })
-            }
-            onSwitchBranch={(leaf) =>
-              void runAction(async () => {
-                if (!activeSessionId) return;
-                await api.navigateTree(activeSessionId, leaf);
-                await sessionState.reloadTranscript(leaf);
-              })
-            }
+            onForkFromMessage={handleForkFromMessage}
+            onForkAtResponse={handleForkAtResponse}
+            onSwitchBranch={handleSwitchBranch}
           />
         </div>
 
@@ -733,15 +906,9 @@ export function App() {
               draft={currentDraft}
               onDraftChange={setCurrentDraft}
               models={workspace.models}
-              favoriteModels={workspace.settings?.favoriteModels ?? []}
+              favoriteModels={workspace.settings?.favoriteModels ?? EMPTY_FAVORITE_MODELS}
               currentModel={effectiveModel}
-              onToggleFavoriteModel={(modelKey) => {
-                const current = workspace.settings?.favoriteModels ?? [];
-                const next = current.includes(modelKey)
-                  ? current.filter((k) => k !== modelKey)
-                  : [...current, modelKey];
-                void workspace.updateSettings({ favoriteModels: next });
-              }}
+              onToggleFavoriteModel={handleToggleFavoriteModel}
               thinkingLevel={
                 activeSessionId
                   ? sessionState.thinkingLevel
@@ -755,65 +922,19 @@ export function App() {
                 workspace.capabilities?.webAccessControl.available,
               )}
               noWebAccess={activeSessionId ? sessionState.noWebAccess : draftNoWebAccess}
-              onToggleNoWebAccess={() => setDraftNoWebAccess((v) => !v)}
+              onToggleNoWebAccess={handleToggleNoWebAccess}
               commandGateAvailable={Boolean(workspace.capabilities?.commandGate.available)}
               noCommandGate={activeSessionId ? sessionState.noCommandGate : draftNoCommandGate}
-              onToggleNoCommandGate={() => setDraftNoCommandGate((v) => !v)}
+              onToggleNoCommandGate={handleToggleNoCommandGate}
               defaultRunningBehavior={workspace.settings?.defaultRunningBehavior ?? "queue"}
-              onChangeRunningBehavior={(nextBehavior) => {
-                void workspace.updateSettings({ defaultRunningBehavior: nextBehavior });
-              }}
+              onChangeRunningBehavior={handleChangeRunningBehavior}
               externalTextareaRef={composerTextareaRef}
               onSend={handleSend}
-              onStop={() =>
-                runAction(async () => {
-                  if (activeSessionId) await api.stopSession(activeSessionId);
-                })
-              }
-              onRemoveQueued={(queueId) =>
-                runAction(async () => {
-                  if (activeSessionId) await api.removeQueuedPrompt(activeSessionId, queueId);
-                })
-              }
-              onSelectModel={(provider, id) =>
-                runAction(async () => {
-                  if (activeSessionId) {
-                    const res = await api.setModel(activeSessionId, provider, id);
-                    sessionState.applyModelState({
-                      model: res.model,
-                      thinkingLevel: res.thinkingLevel,
-                    });
-                  } else {
-                    setPendingModel({ provider, id });
-                    const info = workspace.models.find(
-                      (m) => m.provider === provider && m.id === id,
-                    );
-                    if (info) {
-                      const supported = info.supportedThinkingLevels;
-                      if (info.defaultThinking && supported.includes(info.defaultThinking)) {
-                        setPendingThinking(info.defaultThinking);
-                      } else if (pendingThinking && !supported.includes(pendingThinking)) {
-                        setPendingThinking(supported[supported.length - 1] ?? "off");
-                      }
-                    }
-                  }
-                })
-              }
-              onSelectThinking={(level) =>
-                runAction(async () => {
-                  if (activeSessionId) {
-                    const res = await api.setThinkingLevel(activeSessionId, level);
-                    sessionState.applyModelState({ thinkingLevel: res.thinkingLevel });
-                  } else {
-                    setPendingThinking(level);
-                  }
-                })
-              }
-              onCompact={() =>
-                runAction(async () => {
-                  if (activeSessionId) await api.compactSession(activeSessionId);
-                })
-              }
+              onStop={handleStop}
+              onRemoveQueued={handleRemoveQueued}
+              onSelectModel={handleSelectModel}
+              onSelectThinking={handleSelectThinking}
+              onCompact={handleCompact}
             />
 
             <ExtensionWidgetsBar widgets={sessionState.extensionWidgets} placement="belowEditor" />

@@ -94,7 +94,7 @@ export const ConversationNavigator = memo(function ConversationNavigator({
               className="group relative flex items-center justify-center w-6 h-3.5 rounded-sm focus:outline-none"
             >
               <span
-                className={`block rounded-full transition-all duration-150 ${
+                className={`block rounded-full transition-[width,height,background-color] ${
                   isActive
                     ? "w-4 h-1.5 bg-[var(--accent)]"
                     : isHovered
