@@ -13,12 +13,12 @@ describe("Local-Only Model Catalog Enforcement", () => {
         path.join(tmpDir, "models.json"),
         JSON.stringify({
           providers: {
-            "local-qwen": {
-              baseUrl: "http://127.0.0.1:18080/v1",
+            "local-provider": {
+              baseUrl: "http://127.0.0.1:11434/v1",
               api: "openai-completions",
               models: [
-                { id: "gotenks-large", reasoning: true, input: ["text"], contextWindow: 163840, maxTokens: 65536 },
-                { id: "goten-vision-small", reasoning: true, input: ["text", "image"], contextWindow: 65536, maxTokens: 32768 },
+                { id: "local-model-large", reasoning: true, input: ["text"], contextWindow: 163840, maxTokens: 65536 },
+                { id: "local-model-vision", reasoning: true, input: ["text", "image"], contextWindow: 65536, maxTokens: 32768 },
               ],
             },
             "cloud-openai": {
@@ -37,27 +37,27 @@ describe("Local-Only Model Catalog Enforcement", () => {
       fs.writeFileSync(
         path.join(tmpDir, "settings.json"),
         JSON.stringify({
-          defaultProvider: "local-qwen",
-          defaultModel: "gotenks-large",
+          defaultProvider: "local-provider",
+          defaultModel: "local-model-large",
           modelThinkingLevels: {
-            "local-qwen/gotenks-large": "low",
+            "local-provider/local-model-large": "low",
           },
         }),
       );
 
       const models = listLocalModels(tmpDir);
       assert.equal(models.length, 2);
-      assert.equal(models.every((m) => m.provider === "local-qwen"), true);
-      assert.equal(models.find((m) => m.id === "goten-vision-small")?.vision, true);
+      assert.equal(models.every((m) => m.provider === "local-provider"), true);
+      assert.equal(models.find((m) => m.id === "local-model-vision")?.vision, true);
 
-      assert.equal(isAllowedLocalModel("local-qwen", "gotenks-large", tmpDir), true);
+      assert.equal(isAllowedLocalModel("local-provider", "local-model-large", tmpDir), true);
       assert.equal(isAllowedLocalModel("cloud-openai", "gpt-5", tmpDir), false);
       assert.equal(isAllowedLocalModel("lan-box", "lan-model", tmpDir), false);
 
       const def = getDefaultLocalModel(tmpDir);
       assert.deepEqual(def, {
-        provider: "local-qwen",
-        id: "gotenks-large",
+        provider: "local-provider",
+        id: "local-model-large",
         thinkingLevel: "low",
       });
     } finally {

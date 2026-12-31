@@ -697,8 +697,8 @@ function buildMasterNotice({
     );
   } else {
     lines.push(
-      "  (Run `.venv/Scripts/python.exe dependency-management/extract-python-licenses.py`",
-      "   followed by `npm run licenses:generate` to populate notices/python-docs/.)",
+      "  (Run `.venv/bin/python` [macOS/Linux] or `.venv\\Scripts\\python.exe` [Windows]",
+      "   with `dependency-management/extract-python-licenses.py`, then `npm run licenses:generate`.)",
       "",
     );
   }

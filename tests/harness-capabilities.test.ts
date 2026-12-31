@@ -58,7 +58,7 @@ describe("Centralized Harness Capabilities Detection", () => {
         path.join(tmpDir, "settings.json"),
         JSON.stringify({
           packages: ["npm:pi-web-access"],
-          compactionModel: { model: "local-qwen/small-compactor" },
+          compactionModel: { model: "local-provider/local-model-compact" },
         }),
         "utf8",
       );
@@ -75,7 +75,7 @@ describe("Centralized Harness Capabilities Detection", () => {
         },
         compactionModel: {
           available: true,
-          model: "local-qwen/small-compactor",
+          model: "local-provider/local-model-compact",
         },
       });
     } finally {

@@ -23,7 +23,7 @@ export async function ensurePiHttpDispatcher(agentDir = getAgentDir()): Promise<
     if (typeof mod.configureHttpDispatcher !== "function") return;
     const settings = readPiSettings(agentDir) as Record<string, unknown>;
     const configuredMs = mod.parseHttpIdleTimeoutMs?.(settings.httpIdleTimeoutMs);
-    // Default to 10 minutes for local Llama server prefills / model swaps
+    // Default to 10 minutes for local model server prefills / model swaps
     mod.configureHttpDispatcher(configuredMs ?? 600_000);
   } catch (err) {
     console.warn(

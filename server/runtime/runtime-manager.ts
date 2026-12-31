@@ -136,7 +136,7 @@ export class SessionRuntimeManager {
     const maxRuns = getAppSettings().maxConcurrentRuns;
     if (maxRuns > 0 && this.getActiveRunCount() >= maxRuns) {
       throw new RuntimeError(
-        `Maximum concurrent runs (${maxRuns}) reached for the local Llama server. Wait for an active run to finish or raise the limit in Settings.`,
+        `Maximum concurrent runs (${maxRuns}) reached for the local model server. Wait for an active run to finish or raise the limit in Settings.`,
         429,
         "concurrency_limit",
       );

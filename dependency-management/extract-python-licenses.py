@@ -8,7 +8,8 @@ from the local Python documentation environment (.venv) into notices/python-docs
 Uses only the Python standard library (importlib.metadata) so no extra packages
 are required. Run with the docs virtualenv interpreter:
 
-    .venv/Scripts/python.exe dependency-management/extract-python-licenses.py
+    .venv/bin/python dependency-management/extract-python-licenses.py          # macOS / Linux
+    .venv\\Scripts\\python.exe dependency-management/extract-python-licenses.py  # Windows
 """
 
 from __future__ import annotations

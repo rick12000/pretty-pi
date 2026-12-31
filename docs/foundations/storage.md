@@ -28,11 +28,26 @@ All writes to `pretty-pi-ui.json` go through `writeUiState()` in `server/setting
 
 Per-round durations (`roundDurations`) are keyed by each finished round's Pi `leafId` and capped at 5,000 entries (pruning oldest entries when exceeded). Storing timings in `pretty-pi-ui.json` rather than injecting custom entries into `.jsonl` keeps native Pi session trees completely clean in the CLI's `/tree` view.
 
+## Browser Storage
+
+In the browser (`http://127.0.0.1:31415`), Pretty Pi stores only two namespaced `localStorage` key families and zero cookies, `sessionStorage`, or `IndexedDB` databases:
+
+- `pretty-pi:draft:<sessionId>` — composer drafts for persisted conversations (removed when cleared or deleted; **never** written for ephemeral chats).
+- `pretty-pi:pet` — optional mascot toggle preference.
+
 ## Session Scanning and Cache Pruning
 
-`server/session-store.ts` scans `~/.pi/agent/sessions/**/*.jsonl` lazily and caches summary metadata keyed by `(mtimeMs, size)`:
+`server/sessions/session-files.ts` scans `~/.pi/agent/sessions/**/*.jsonl` lazily and caches summary metadata keyed by `(mtimeMs, size)`:
 
 - When a single session finishes a turn, `readSingleSessionSummary()` reads only that file in `O(1)` time without re-scanning the entire directory.
-- When listing all sessions, any cached paths that no longer exist on disk (for example, deleted from the Pi CLI) are pruned immediately, and `LiveSession.everExistedOnDisk` prevents deleted runtimes from resurfacing as ghost rows.
+- When listing all sessions, any cached paths that no longer exist on disk (for example, deleted from the Pi CLI) are pruned immediately, and `SessionDiskWatcher` prevents deleted runtimes from resurfacing as ghost rows.
+
+## Clean Removal
+
+Pretty Pi installs no global binaries, background services, or OS registry entries. To uninstall completely without affecting your native Pi CLI setup:
+
+1. Stop the server (`Ctrl+C`).
+2. Delete the `pretty-pi/` repository directory and `~/.pi/agent/pretty-pi-ui.json`.
+3. Optionally clear browser site storage for `http://127.0.0.1:31415` to remove `pretty-pi:*` `localStorage` keys.
 
 Continue to **[Security](security.md)** for the offline and localhost enforcement model.

@@ -18,7 +18,7 @@ Pretty Pi is licensed under the **[MIT License](../LICENSE)** and distinguishes 
 | Script | Command | Purpose |
 | --- | --- | --- |
 | `verify-pins.mjs` | `npm run deps:verify-pins` | Fails if any entry in `package.json` (`dependencies`, `devDependencies`, `overrides`) or `docs/requirements.txt` uses an unpinned range (`^`, `~`, `>=`, `*`) or disagrees with `package-lock.json`. |
-| `extract-python-licenses.py` | `.venv/Scripts/python.exe dependency-management/extract-python-licenses.py` | Uses Python's stdlib `importlib.metadata` to extract exact versions and verbatim `.dist-info` license files from the docs virtualenv into `notices/python-docs/LICENSES.txt` and `manifest.json`. |
+| `extract-python-licenses.py` | `.venv/bin/python` (macOS/Linux) or `.venv\Scripts\python.exe` (Windows) + `dependency-management/extract-python-licenses.py` | Uses Python's stdlib `importlib.metadata` to extract exact versions and verbatim `.dist-info` license files from the docs virtualenv into `notices/python-docs/LICENSES.txt` and `manifest.json`. |
 | `generate-notices.mjs` | `npm run licenses:generate` | Extracts verbatim `LICENSE*`, `NOTICE*`, `CopyrightNotice*`, `ThirdPartyNotice*`, and nested `LICENSES/*` files from `node_modules` into consolidated per-stack `LICENSES.txt` + `manifest.json` files under `notices/npm-production/` and `notices/npm-dev/`, populates `notices/assets/`, incorporates `notices/python-docs/manifest.json`, and regenerates `notices/NOTICE.txt`. |
 | `check-licenses.mjs` | `npm run licenses:check` | Enforces the Tier 1 license allowlist, checks Tier 2 deviations against the audited exception list, and verifies `notices/NOTICE.txt` and every per-stack `LICENSES.txt` & `manifest.json` is in sync with `package-lock.json`. |
 
@@ -56,11 +56,20 @@ Pretty Pi is licensed under the **[MIT License](../LICENSE)** and distinguishes 
 
 1. Update exact `==` pins in `docs/requirements.txt` and install into `.venv`:
    ```bash
-   .venv/Scripts/python.exe -m pip install -r docs/requirements.txt
+   # macOS / Linux
+   .venv/bin/python -m pip install -r docs/requirements.txt
+
+   # Windows (PowerShell)
+   .venv\Scripts\python.exe -m pip install -r docs/requirements.txt
    ```
 2. Re-extract Python documentation licenses and regenerate `notices/NOTICE.txt`:
    ```bash
-   .venv/Scripts/python.exe dependency-management/extract-python-licenses.py
+   # macOS / Linux
+   .venv/bin/python dependency-management/extract-python-licenses.py
+
+   # Windows (PowerShell)
+   .venv\Scripts\python.exe dependency-management/extract-python-licenses.py
+
    npm run licenses:generate
    npm run deps:verify-pins
    npm run licenses:check

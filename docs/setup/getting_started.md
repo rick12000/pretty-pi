@@ -6,7 +6,7 @@ Pretty Pi runs entirely on your local machine alongside an existing Pi installat
 
 Before starting Pretty Pi, make sure you have:
 
-- **Node.js 22+** (required for native ESM, `fetch`, and test runner support).
+- **Node.js 22.19+** (required by `@earendil-works/pi-coding-agent` for native ESM, `fetch`, and test runner support).
 - **An installed Pi harness** configured in `~/.pi/agent/` with at least one **loopback inference provider** (`127.0.0.1`, `localhost`, or `::1`) in `models.json`.
 - **A running local model server** matching the URL configured in Pi (for example, `llama-swap` or `llama.cpp` serving an OpenAI-compatible `/v1` endpoint on loopback).
 
@@ -64,4 +64,4 @@ npm run licenses:check
 
 The test suite verifies loopback-only model filtering, DNS rebinding and CSRF guards, safe image MIME checks, session forking, Queue/Steer deduplication, streaming delta parity, bounded cancellation, external CLI sync, and live model/thinking updates.
 
-From here, move to **[Overview](../overview/introduction.md)** to see how each layer collaborates once the server is running.
+From here, move to **[Overview](../overview/introduction.md)** to see how each layer collaborates once the server is running, or **[Storage](../foundations/storage.md)** for the complete file footprint and clean uninstall steps.

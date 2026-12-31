@@ -34,7 +34,7 @@ Pretty Pi replaces the terminal interface without replacing the Pi harness. Buil
 
 ## Quick Start
 
-**Prerequisites:** Node.js 22+, Pi installed under `~/.pi/agent/`, and a local loopback OpenAI-compatible model server configured in `~/.pi/agent/models.json`.
+**Prerequisites:** Node.js 22.19+, Pi installed under `~/.pi/agent/`, and a local loopback OpenAI-compatible model server configured in `~/.pi/agent/models.json`.
 
 ```bash
 git clone https://github.com/rick12000/pretty-pi.git
@@ -65,6 +65,35 @@ npm audit                 # Dependency vulnerability check
 
 Pretty Pi is licensed under the **[MIT License](LICENSE)**. Complete third-party license disclosures for both bundled and referenced components live in [`notices/NOTICE.txt`](notices/NOTICE.txt), and reproducible dependency/license update scripts are documented in [`dependency-management/README.md`](dependency-management/README.md).
 
+## Storage Footprint & Clean Removal
+
+Pretty Pi installs **no global binaries, background daemons, system services, or OS registry entries**. Everything it stores is confined to three explicit locations:
+
+| Location | What is stored | Shared with Pi CLI? |
+| --- | --- | --- |
+| Cloned `pretty-pi/` directory | Source code, `node_modules/`, `dist/`, `dist-server/`, and optional `.venv/` + `docs/_build/`. | No |
+| `~/.pi/agent/pretty-pi-ui.json` | Pretty Pi UI preferences only (theme, default workspace, favorites, archived IDs, recent folders, round timings; written atomically with mode `0600`). | No (Pretty Pi only) |
+| Browser `localStorage` (`127.0.0.1:31415`) | Keys strictly prefixed with `pretty-pi:` (`pretty-pi:draft:*` for persisted chat drafts and `pretty-pi:pet` for the mascot toggle). Ephemeral chats never write to disk or `localStorage`. | No |
+| `~/.pi/agent/sessions/` & `trust.json` | Native Pi `.jsonl` session history and project trust decisions. | **Yes** (owned by Pi) |
+
+### Removing Pretty Pi Completely (Without Leaving a Trace)
+
+1. Stop any running Pretty Pi process (`Ctrl+C` in its terminal).
+2. Delete the repository folder and Pretty Pi's single UI state file (this leaves your native Pi CLI config, models, and sessions completely intact):
+
+   **macOS / Linux:**
+   ```bash
+   rm -rf /path/to/pretty-pi ~/.pi/agent/pretty-pi-ui.json
+   ```
+
+   **Windows (PowerShell):**
+   ```powershell
+   Remove-Item -Recurse -Force C:\path\to\pretty-pi
+   Remove-Item -Force "$HOME\.pi\agent\pretty-pi-ui.json" -ErrorAction SilentlyContinue
+   ```
+
+3. *(Optional)* Clear site data for `http://127.0.0.1:31415` (and `http://127.0.0.1:5173` if you ran dev mode) in your browser settings to remove the `pretty-pi:*` `localStorage` entries.
+
 ## Documentation
 
 Full architectural and technical documentation is built with Sphinx and Read the Docs under [`docs/`](docs/):
@@ -87,5 +116,9 @@ Full architectural and technical documentation is built with Sphinx and Read the
 To build the documentation locally:
 
 ```bash
+# macOS / Linux
+.venv/bin/python -m sphinx -b html -W docs docs/_build/html
+
+# Windows (PowerShell)
 .venv\Scripts\python.exe -m sphinx -b html -W docs docs/_build/html
 ```

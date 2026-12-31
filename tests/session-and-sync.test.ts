@@ -41,7 +41,8 @@ function writeMinimalModels(agentDir: string): void {
     JSON.stringify({
       providers: {
         "local-test": {
-          baseUrl: "http://127.0.0.1:18080/v1",
+          baseUrl: "http://127.0.0.1:11434/v1",
+          apiKey: "local",
           api: "openai-completions",
           models: [
             { id: "model-a", reasoning: true, input: ["text"], contextWindow: 65536, maxTokens: 8192 },
@@ -118,89 +119,91 @@ describe("Extension UI Host (TUI mode compatibility)", () => {
 
 describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync", () => {
   it("enforces localhost origin security, rejects cloud models, and syncs across multiple SSE clients", async () => {
-    const app = createPrettyPiServer();
-    await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
-    const addr = app.server.address();
-    const port = typeof addr === "object" && addr ? addr.port : 0;
-    const base = `http://127.0.0.1:${port}`;
+    await withTempAgentDir(writeMinimalModels, async () => {
+      const app = createPrettyPiServer();
+      await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+      const addr = app.server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const base = `http://127.0.0.1:${port}`;
 
-    try {
-      // 1. Cross-origin API call blocked
-      const crossOriginRes = await fetch(`${base}/api/health`, {
-        headers: {
-          Origin: "https://evil.example",
-          "Sec-Fetch-Site": "cross-site",
-        },
-      });
-      assert.equal(crossOriginRes.status, 403);
+      try {
+        // 1. Cross-origin API call blocked
+        const crossOriginRes = await fetch(`${base}/api/health`, {
+          headers: {
+            Origin: "https://evil.example",
+            "Sec-Fetch-Site": "cross-site",
+          },
+        });
+        assert.equal(crossOriginRes.status, 403);
 
-      // 2. Same-origin health succeeds and reports loopback host
-      const healthRes = await fetch(`${base}/api/health`);
-      assert.equal(healthRes.status, 200);
-      assert.equal(healthRes.headers.get("x-frame-options"), "DENY");
-      const health = (await healthRes.json()) as { ok: boolean; host: string };
-      assert.equal(health.ok, true);
-      assert.equal(health.host, "127.0.0.1");
+        // 2. Same-origin health succeeds and reports loopback host
+        const healthRes = await fetch(`${base}/api/health`);
+        assert.equal(healthRes.status, 200);
+        assert.equal(healthRes.headers.get("x-frame-options"), "DENY");
+        const health = (await healthRes.json()) as { ok: boolean; host: string };
+        assert.equal(health.ok, true);
+        assert.equal(health.host, "127.0.0.1");
 
-      // 3. Rejects creating session with cloud model
-      const cloudRes = await fetch(`${base}/api/sessions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          cwd: process.cwd(),
-          model: { provider: "openai", id: "gpt-4o" },
-        }),
-      });
-      assert.equal(cloudRes.status, 403);
+        // 3. Rejects creating session with cloud model
+        const cloudRes = await fetch(`${base}/api/sessions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            cwd: process.cwd(),
+            model: { provider: "openai", id: "gpt-4o" },
+          }),
+        });
+        assert.equal(cloudRes.status, 403);
 
-      // 4. Multi-client SSE sync: two clients connect to /api/events and both receive sessions_changed
-      const c1 = new AbortController();
-      const c2 = new AbortController();
-      const [sse1, sse2] = await Promise.all([
-        fetch(`${base}/api/events`, { signal: c1.signal }),
-        fetch(`${base}/api/events`, { signal: c2.signal }),
-      ]);
-      assert.equal(sse1.status, 200);
-      assert.equal(sse2.status, 200);
+        // 4. Multi-client SSE sync: two clients connect to /api/events and both receive sessions_changed
+        const c1 = new AbortController();
+        const c2 = new AbortController();
+        const [sse1, sse2] = await Promise.all([
+          fetch(`${base}/api/events`, { signal: c1.signal }),
+          fetch(`${base}/api/events`, { signal: c2.signal }),
+        ]);
+        assert.equal(sse1.status, 200);
+        assert.equal(sse2.status, 200);
 
-      const readUntilType = async (
-        body: ReadableStream<Uint8Array>,
-        expectedType: string,
-      ): Promise<boolean> => {
-        const reader = body.getReader();
-        const decoder = new TextDecoder();
-        let buffer = "";
-        const deadline = Date.now() + 3000;
-        while (Date.now() < deadline) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          buffer += decoder.decode(value, { stream: true });
-          for (const line of buffer.split("\n")) {
-            if (line.startsWith("data: ") && line.includes(`"type":"${expectedType}"`)) {
-              reader.releaseLock();
-              return true;
+        const readUntilType = async (
+          body: ReadableStream<Uint8Array>,
+          expectedType: string,
+        ): Promise<boolean> => {
+          const reader = body.getReader();
+          const decoder = new TextDecoder();
+          let buffer = "";
+          const deadline = Date.now() + 3000;
+          while (Date.now() < deadline) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            buffer += decoder.decode(value, { stream: true });
+            for (const line of buffer.split("\n")) {
+              if (line.startsWith("data: ") && line.includes(`"type":"${expectedType}"`)) {
+                reader.releaseLock();
+                return true;
+              }
             }
           }
-        }
-        reader.releaseLock();
-        return false;
-      };
+          reader.releaseLock();
+          return false;
+        };
 
-      const p1 = readUntilType(sse1.body!, "sessions_changed");
-      const p2 = readUntilType(sse2.body!, "sessions_changed");
+        const p1 = readUntilType(sse1.body!, "sessions_changed");
+        const p2 = readUntilType(sse2.body!, "sessions_changed");
 
-      // Trigger a global workspace event
-      await new Promise((r) => setTimeout(r, 80));
-      app.runtime.notifySessionsChanged("test_sync");
+        // Trigger a global workspace event
+        await new Promise((r) => setTimeout(r, 80));
+        app.runtime.notifySessionsChanged("test_sync");
 
-      const [got1, got2] = await Promise.all([p1, p2]);
-      assert.equal(got1, true);
-      assert.equal(got2, true);
-      c1.abort();
-      c2.abort();
-    } finally {
-      await app.close();
-    }
+        const [got1, got2] = await Promise.all([p1, p2]);
+        assert.equal(got1, true);
+        assert.equal(got2, true);
+        c1.abort();
+        c2.abort();
+      } finally {
+        await app.close();
+      }
+    });
   });
 
   it("forks a native Pi session JSONL file cleanly while preserving the original", () => {
@@ -287,7 +290,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
       isCompacting: false,
       isRetrying: false,
       isBashRunning: false,
-      model: { provider: "local-qwen", id: "gotenks-large" },
+      model: { provider: "local-provider", id: "local-model-large" },
       thinkingLevel: "low",
       sessionManager: {
         isPersisted: () => true,
@@ -386,7 +389,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
       isCompacting: false,
       isRetrying: false,
       isBashRunning: false,
-      model: { provider: "local-qwen", id: "gotenks-large" },
+      model: { provider: "local-provider", id: "local-model-large" },
       thinkingLevel: "low",
       sessionManager: {
         isPersisted: () => true,
@@ -429,7 +432,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
       }
     });
 
-    const baseAsst = { role: "assistant", content: [], model: "gotenks-large", timestamp: Date.now() };
+    const baseAsst = { role: "assistant", content: [], model: "local-model-large", timestamp: Date.now() };
     listener?.({ type: "message_start", message: baseAsst });
     listener?.({
       type: "message_update",
@@ -513,7 +516,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
           agentAborted = true;
         },
       },
-      model: { provider: "local-qwen", id: "gotenks-large" },
+      model: { provider: "local-provider", id: "local-model-large" },
       thinkingLevel: "low",
       sessionManager: {
         isPersisted: () => true,
@@ -583,7 +586,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
         isCompacting: false,
         isRetrying: false,
         isBashRunning: false,
-        model: { provider: "local-qwen", id: "gotenks-large" },
+        model: { provider: "local-provider", id: "local-model-large" },
         thinkingLevel: "low",
         sessionManager: {
           isPersisted: () => true,
@@ -648,54 +651,56 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
   });
 
   it("updates model and thinking level live over HTTP + SSE without spurious reload", async () => {
-    const { listLocalModels } = await import("../server/local-models.ts");
-    const models = listLocalModels();
-    if (models.length < 2) return;
+    await withTempAgentDir(writeMinimalModels, async (agentDir) => {
+      const { listLocalModels } = await import("../server/local-models.ts");
+      const models = listLocalModels(agentDir);
+      assert.ok(models.length >= 2);
 
-    const app = createPrettyPiServer();
-    await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
-    const addr = app.server.address();
-    const port = typeof addr === "object" && addr ? addr.port : 0;
-    const base = `http://127.0.0.1:${port}`;
+      const app = createPrettyPiServer();
+      await new Promise<void>((resolve) => app.server.listen(0, "127.0.0.1", resolve));
+      const addr = app.server.address();
+      const port = typeof addr === "object" && addr ? addr.port : 0;
+      const base = `http://127.0.0.1:${port}`;
 
-    try {
-      const cRes = await fetch(`${base}/api/sessions`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ cwd: process.cwd() }),
-      });
-      assert.equal(cRes.status, 201);
-      const created = (await cRes.json()) as { session: { id: string } };
-      const sid = created.session.id;
+      try {
+        const cRes = await fetch(`${base}/api/sessions`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ cwd: process.cwd() }),
+        });
+        assert.equal(cRes.status, 201);
+        const created = (await cRes.json()) as { session: { id: string } };
+        const sid = created.session.id;
 
-      const targetModel = models.find((m) => m.supportedThinkingLevels.includes("medium")) ?? models[0];
-      const mRes = await fetch(`${base}/api/sessions/${sid}/model`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ provider: targetModel.provider, id: targetModel.id }),
-      });
-      assert.equal(mRes.status, 200);
-      const mBody = (await mRes.json()) as { model: { provider: string; id: string }; thinkingLevel: string };
-      assert.deepEqual(mBody.model, { provider: targetModel.provider, id: targetModel.id });
+        const targetModel = models.find((m) => m.supportedThinkingLevels.includes("medium")) ?? models[0];
+        const mRes = await fetch(`${base}/api/sessions/${sid}/model`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ provider: targetModel.provider, id: targetModel.id }),
+        });
+        assert.equal(mRes.status, 200);
+        const mBody = (await mRes.json()) as { model: { provider: string; id: string }; thinkingLevel: string };
+        assert.deepEqual(mBody.model, { provider: targetModel.provider, id: targetModel.id });
 
-      const nextLevel = targetModel.supportedThinkingLevels.includes("medium") ? "medium" : "off";
-      const tRes = await fetch(`${base}/api/sessions/${sid}/thinking`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ thinkingLevel: nextLevel }),
-      });
-      assert.equal(tRes.status, 200);
-      const tBody = (await tRes.json()) as { thinkingLevel: string };
-      assert.equal(tBody.thinkingLevel, nextLevel);
+        const nextLevel = targetModel.supportedThinkingLevels.includes("medium") ? "medium" : "off";
+        const tRes = await fetch(`${base}/api/sessions/${sid}/thinking`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ thinkingLevel: nextLevel }),
+        });
+        assert.equal(tRes.status, 200);
+        const tBody = (await tRes.json()) as { thinkingLevel: string };
+        assert.equal(tBody.thinkingLevel, nextLevel);
 
-      // Verify GET /api/sessions/:id reflects the exact updated model & thinkingLevel
-      const dRes = await fetch(`${base}/api/sessions/${sid}`);
-      const detail = (await dRes.json()) as { model: { provider: string; id: string }; thinkingLevel: string };
-      assert.deepEqual(detail.model, { provider: targetModel.provider, id: targetModel.id });
-      assert.equal(detail.thinkingLevel, nextLevel);
-    } finally {
-      await app.close();
-    }
+        // Verify GET /api/sessions/:id reflects the exact updated model & thinkingLevel
+        const dRes = await fetch(`${base}/api/sessions/${sid}`);
+        const detail = (await dRes.json()) as { model: { provider: string; id: string }; thinkingLevel: string };
+        assert.deepEqual(detail.model, { provider: targetModel.provider, id: targetModel.id });
+        assert.equal(detail.thinkingLevel, nextLevel);
+      } finally {
+        await app.close();
+      }
+    });
   });
 
   it("keeps ephemeral anonymous sessions strictly in memory with zero disk or sidebar persistence", async () => {
@@ -1020,8 +1025,8 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
         role: "assistant",
         content: [{ type: "text", text: "Hi there" }],
         api: "openai-completions",
-        provider: "local-qwen",
-        model: "gotenks-large",
+        provider: "local-provider",
+        model: "local-model-large",
         usage: { input: 100, output: 20, cacheRead: 0, cacheWrite: 0, totalTokens: 120, cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 } },
         stopReason: "stop",
         timestamp: 2,
@@ -1038,7 +1043,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
         isCompacting: false,
         isRetrying: false,
         isBashRunning: false,
-        model: { provider: "local-qwen", id: "gotenks-large" },
+        model: { provider: "local-provider", id: "local-model-large" },
         thinkingLevel: "low",
         sessionManager: sm,
         agent: { abort: () => {} },
@@ -1214,7 +1219,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
       isCompacting: false,
       isRetrying: false,
       isBashRunning: false,
-      model: { provider: "local-qwen", id: "gotenks-large" },
+      model: { provider: "local-provider", id: "local-model-large" },
       thinkingLevel: "low",
       sessionManager: smA,
       agent: { abort: () => {} },

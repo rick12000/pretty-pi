@@ -50,8 +50,7 @@ export function toContextUsage(session: AgentSession): ContextUsageInfo | null {
 
 /**
  * Projects a Pi SDK `assistantMessageEvent` into our lean wire `AssistantDeltaEvent`,
- * matching `pi-web/lib/agent-event-wire.ts` (including extracting toolCall id/name
- * from `partial.content[contentIndex]` when omitted on start/delta).
+ * extracting toolCall id/name from `partial.content[contentIndex]` when omitted on start/delta.
  */
 export function toAssistantDeltaEvent(raw: unknown): AssistantDeltaEvent | null {
   if (!raw || typeof raw !== "object") return null;

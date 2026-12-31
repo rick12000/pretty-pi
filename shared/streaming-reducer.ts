@@ -6,7 +6,7 @@ import type {
 
 /**
  * Pure reducer applying a streaming Pi SDK assistant delta event onto a
- * DisplayMessage, matching pi-web's streaming-message.ts semantics:
+ * DisplayMessage:
  * - `*_start` initializes an empty block at `contentIndex` (so reasoning / tool
  *   cards appear immediately and never double-render initial snapshot tokens)
  * - `*_delta` appends incrementally

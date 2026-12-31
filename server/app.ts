@@ -47,9 +47,20 @@ export interface PrettyPiServerOptions {
   runtimeManager?: SessionRuntimeManager;
 }
 
+function resolveDefaultStaticDir(): string {
+  // Support both source execution (`server/app.ts`) and compiled execution
+  // (`dist-server/server/app.js`) regardless of the caller's process.cwd().
+  const candidates = [
+    path.resolve(import.meta.dirname, "..", "dist"),
+    path.resolve(import.meta.dirname, "..", "..", "dist"),
+    path.resolve(process.cwd(), "dist"),
+  ];
+  return candidates.find((dir) => fs.existsSync(dir)) ?? candidates[0];
+}
+
 export function createPrettyPiServer(options: PrettyPiServerOptions = {}) {
   const runtime = options.runtimeManager ?? new SessionRuntimeManager();
-  const staticDir = options.staticDir ?? path.resolve(process.cwd(), "dist");
+  const staticDir = options.staticDir ?? resolveDefaultStaticDir();
   const activeSseClosers = new Set<() => void>();
 
   const handleApi = async (

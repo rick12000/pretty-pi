@@ -22,7 +22,7 @@ function fakeReq(headers: Record<string, string>, method = "GET"): IncomingMessa
 
 describe("Offline & Localhost Security Boundaries", () => {
   it("accepts only loopback URLs for model inference", () => {
-    assert.equal(isLoopbackUrl("http://127.0.0.1:18080/v1"), true);
+    assert.equal(isLoopbackUrl("http://127.0.0.1:8080/v1"), true);
     assert.equal(isLoopbackUrl("http://localhost:8080/v1"), true);
     assert.equal(isLoopbackUrl("http://[::1]:11434/v1"), true);
     assert.equal(isLoopbackUrl("https://api.openai.com/v1"), false);

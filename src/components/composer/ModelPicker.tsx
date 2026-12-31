@@ -129,7 +129,7 @@ export function ModelPicker({
                     }
                   }
                 }}
-                placeholder="Filter local Llama models..."
+                placeholder="Filter local models..."
                 className="w-full rounded-lg bg-[var(--bg-canvas)] border border-[var(--border-subtle)] pl-8 pr-2.5 py-1.5 text-xs focus:outline-none focus:border-[var(--accent)]"
               />
             </div>
