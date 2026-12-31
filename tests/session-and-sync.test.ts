@@ -5,7 +5,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { ExtensionUiHost } from "../server/extension-ui-host.ts";
 import { createPrettyPiServer } from "../server/app.ts";
-import { forkSessionOnDisk } from "../server/session-store.ts";
+import { forkSessionOnDisk } from "../server/sessions/session-files.ts";
 
 function listFilesRecursive(dir: string): string[] {
   if (!fs.existsSync(dir)) return [];
@@ -273,7 +273,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
   });
 
   it("queues a single follow-up without duplicating when SDK emits queue_update synchronously", async () => {
-    const { LiveSession } = await import("../server/session-runtime.ts");
+    const { LiveSession } = await import("../server/runtime/live-session.ts");
 
     type Listener = (ev: Record<string, unknown>) => void;
     let listener: Listener | null = null;
@@ -373,7 +373,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
   });
 
   it("streams reasoning and text deltas immediately on first token and preserves snapshot parity", async () => {
-    const { LiveSession } = await import("../server/session-runtime.ts");
+    const { LiveSession } = await import("../server/runtime/live-session.ts");
     const { applyAssistantDelta } = await import("../shared/streaming-reducer.ts");
 
     type Listener = (ev: Record<string, unknown>) => void;
@@ -497,7 +497,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
   });
 
   it("Stop returns promptly and resets wedged runtime if an extension hook hangs session.abort()", async () => {
-    const { LiveSession } = await import("../server/session-runtime.ts");
+    const { LiveSession } = await import("../server/runtime/live-session.ts");
     let disposed = false;
     let agentAborted = false;
 
@@ -559,7 +559,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
   });
 
   it("detects external .jsonl modifications made by a terminal Pi process while idle", async () => {
-    const { LiveSession } = await import("../server/session-runtime.ts");
+    const { LiveSession } = await import("../server/runtime/live-session.ts");
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-extsync-"));
     const sessionFile = path.join(tmpDir, "term-session.jsonl");
     try {
@@ -785,7 +785,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
 
   it("enforces per-session noWebAccess without leaking process env and stacks with ephemeral mode", async () => {
     const { NO_WEB_ACCESS_CUSTOM_TYPE, readNoWebAccessFlag } = await import(
-      "../server/session-store.ts"
+      "../server/sessions/session-files.ts"
     );
     const { SessionManager } = await import("@earendil-works/pi-coding-agent");
 
@@ -916,7 +916,7 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
 
   it("enforces per-session command-gate toggle without leaking process env", async () => {
     const { NO_COMMAND_GATE_CUSTOM_TYPE, readNoCommandGateFlag } = await import(
-      "../server/session-store.ts"
+      "../server/sessions/session-files.ts"
     );
     const { SessionManager } = await import("@earendil-works/pi-coding-agent");
 
@@ -1008,8 +1008,8 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
   });
 
   it("handles compaction lifecycle, disk watermark sync, error notices, and transcript reload cleanly", async () => {
-    const { LiveSession } = await import("../server/session-runtime.ts");
-    const { buildSessionTranscript } = await import("../server/session-store.ts");
+    const { LiveSession } = await import("../server/runtime/live-session.ts");
+    const { buildSessionTranscript } = await import("../server/sessions/transcript.ts");
     const { SessionManager } = await import("@earendil-works/pi-coding-agent");
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pretty-pi-compact-"));
@@ -1128,9 +1128,9 @@ describe("Local Server HTTP, Security Headers, Forking & Multi-Client SSE Sync",
   });
 
   it("tracks @juicesharp/rpiv-todo state per session, suppresses singleton widget, and updates live", async () => {
-    const { LiveSession } = await import("../server/session-runtime.ts");
+    const { LiveSession } = await import("../server/runtime/live-session.ts");
     const { parseTodoStateFromBranch, TODO_STATE_ENTRY_TYPE } = await import(
-      "../server/session-store.ts"
+      "../server/sessions/todo-state.ts"
     );
     const { SessionManager } = await import("@earendil-works/pi-coding-agent");
 

@@ -1,4 +1,3 @@
-import { memo, useEffect, useMemo, useRef, useState } from "react";
 import {
   Archive,
   ArchiveRestore,
@@ -15,9 +14,13 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { folderLabelFromPath, isSessionActive } from "@shared/content";
 import type { SessionSearchResult, SessionSummary } from "@shared/contracts";
-import logoFull from "../assets/logo-full.png";
-import { api } from "../api";
+import { api } from "../../api";
+import logoFull from "../../assets/logo-full.png";
+import { relativeTime } from "../../lib/format";
+import { useEscapeKey } from "../../lib/ui-hooks";
 
 interface Props {
   sessions: SessionSummary[];
@@ -34,26 +37,6 @@ interface Props {
   onOpenSettings: () => void;
   onCollapseSidebar: () => void;
   footerAction?: React.ReactNode;
-}
-
-function folderLabelFromPath(cwd: string): string {
-  const cleaned = cwd.replace(/[\\/]+$/, "");
-  if (!cleaned) return "Workspace";
-  const parts = cleaned.split(/[\\/]/).filter(Boolean);
-  return parts[parts.length - 1] || cleaned;
-}
-
-function relativeTime(iso: string): string {
-  const diff = Date.now() - Date.parse(iso);
-  if (Number.isNaN(diff) || diff < 0) return "";
-  const mins = Math.floor(diff / 60_000);
-  if (mins < 1) return "now";
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
-  const days = Math.floor(hours / 24);
-  if (days < 30) return `${days}d`;
-  return new Date(iso).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
 export const Sidebar = memo(function Sidebar({
@@ -97,9 +80,7 @@ export const Sidebar = memo(function Sidebar({
     }, 140);
   };
 
-  useEffect(() => {
-    return () => cancelScheduledMenuClose();
-  }, []);
+  useEffect(() => () => cancelScheduledMenuClose(), []);
 
   useEffect(() => {
     const trimmed = query.trim();
@@ -129,36 +110,23 @@ export const Sidebar = memo(function Sidebar({
     }
   }, [renamingId]);
 
+  useEscapeKey(Boolean(menuSessionId), () => setMenuSessionId(null));
+
   useEffect(() => {
     if (!menuSessionId) return;
     const close = () => setMenuSessionId(null);
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
-    };
     window.addEventListener("click", close);
-    window.addEventListener("keydown", onKeyDown);
-    return () => {
-      window.removeEventListener("click", close);
-      window.removeEventListener("keydown", onKeyDown);
-    };
+    return () => window.removeEventListener("click", close);
   }, [menuSessionId]);
 
   const activeRunsCount = useMemo(
-    () =>
-      sessions.filter(
-        (s) =>
-          s.runtime.state === "running" ||
-          s.runtime.state === "awaiting_input" ||
-          s.runtime.state === "compacting",
-      ).length,
+    () => sessions.filter((s) => isSessionActive(s.runtime)).length,
     [sessions],
   );
-
   const visibleSessions = useMemo(
     () => sessions.filter((s) => (showArchived ? s.archived : !s.archived)),
     [sessions, showArchived],
   );
-
   const archivedCount = useMemo(() => sessions.filter((s) => s.archived).length, [sessions]);
 
   const groupedByProject = useMemo(() => {
@@ -197,7 +165,6 @@ export const Sidebar = memo(function Sidebar({
 
   return (
     <aside className="w-[272px] shrink-0 h-full flex flex-col bg-[var(--bg-sidebar)] border-r border-[var(--border-subtle)] select-none">
-      {/* Brand Logo + Sidebar Collapse */}
       <div className="px-3.5 pt-3.5 pb-2.5 flex items-center justify-between gap-2">
         <img
           src={logoFull}
@@ -215,7 +182,6 @@ export const Sidebar = memo(function Sidebar({
         </button>
       </div>
 
-      {/* Unified New Conversation + Workspace Folder Selector */}
       <div className="px-3 pb-2.5">
         <div className="flex items-stretch h-8 rounded-lg pi-ice-send overflow-hidden">
           <button
@@ -239,7 +205,6 @@ export const Sidebar = memo(function Sidebar({
         </div>
       </div>
 
-      {/* Search */}
       <div className="px-3 pb-2.5">
         <div className="relative">
           <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -264,7 +229,6 @@ export const Sidebar = memo(function Sidebar({
         </div>
       </div>
 
-      {/* Active / Archived Tabs */}
       {archivedCount > 0 && !searchResults && (
         <div className="px-3 pb-2 flex items-center gap-1">
           <button
@@ -292,7 +256,6 @@ export const Sidebar = memo(function Sidebar({
         </div>
       )}
 
-      {/* Session List / Search Results */}
       <div
         className="flex-1 overflow-y-auto px-2 pb-3 space-y-3"
         style={{ scrollbarGutter: "stable" }}
@@ -395,7 +358,6 @@ export const Sidebar = memo(function Sidebar({
                           }`}
                           onClick={() => !isRenaming && onSelectSession(session.id)}
                         >
-                          {/* Live status dot */}
                           <div className="w-2.5 flex items-center justify-center shrink-0">
                             {isRunning ? (
                               <span
@@ -420,7 +382,6 @@ export const Sidebar = memo(function Sidebar({
                             ) : null}
                           </div>
 
-                          {/* Title or inline rename input */}
                           {isRenaming ? (
                             <input
                               ref={renameInputRef}
@@ -442,7 +403,6 @@ export const Sidebar = memo(function Sidebar({
                             </div>
                           )}
 
-                          {/* Fixed-size Timestamp / Actions slot (zero overlap & zero layout shift) */}
                           {!isRenaming && (
                             <div className="relative w-7 h-6 flex items-center justify-end shrink-0">
                               <span
@@ -471,7 +431,6 @@ export const Sidebar = memo(function Sidebar({
                             </div>
                           )}
 
-                          {/* Context menu (wrapped with hover bridge so moving from ... into menu never breaks hover, and leaving closes it cleanly) */}
                           {isMenuOpen && (
                             <div
                               className="absolute right-1 top-7 pt-1 z-40"
@@ -531,7 +490,11 @@ export const Sidebar = memo(function Sidebar({
                                   type="button"
                                   onClick={() => {
                                     setMenuSessionId(null);
-                                    if (window.confirm(`Delete "${session.title}"? This removes the local session file.`)) {
+                                    if (
+                                      window.confirm(
+                                        `Delete "${session.title}"? This removes the local session file.`,
+                                      )
+                                    ) {
                                       void onDeleteSession(session.id);
                                     }
                                   }}
@@ -554,7 +517,6 @@ export const Sidebar = memo(function Sidebar({
         )}
       </div>
 
-      {/* Bottom Settings Bar */}
       <div className="px-3 py-2 border-t border-[var(--border-subtle)] flex items-center justify-between gap-2">
         <button
           type="button"

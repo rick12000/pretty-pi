@@ -9,31 +9,6 @@ export const THINKING_LEVELS: readonly ThinkingLevel[] = [
   "xhigh",
 ] as const;
 
-export const SAFE_RASTER_IMAGE_MIMES = new Set([
-  "image/png",
-  "image/jpeg",
-  "image/jpg",
-  "image/webp",
-  "image/gif",
-]);
-
-export function isSafeRasterImageMimeType(mimeType: unknown): boolean {
-  return typeof mimeType === "string" && SAFE_RASTER_IMAGE_MIMES.has(mimeType.toLowerCase());
-}
-
-export function extractTextFromRawContent(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (!Array.isArray(content)) return "";
-  const parts: string[] = [];
-  for (const block of content) {
-    if (block && typeof block === "object" && (block as { type?: unknown }).type === "text") {
-      const text = (block as { text?: unknown }).text;
-      if (typeof text === "string") parts.push(text);
-    }
-  }
-  return parts.join("\n");
-}
-
 export type RunningSendBehavior = "queue" | "steer";
 export type ThemePreference = "dark" | "light" | "system";
 

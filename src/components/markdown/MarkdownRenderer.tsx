@@ -26,12 +26,12 @@ import swift from "highlight.js/lib/languages/swift";
 import typescript from "highlight.js/lib/languages/typescript";
 import xml from "highlight.js/lib/languages/xml";
 import yaml from "highlight.js/lib/languages/yaml";
-import { Check, Copy } from "lucide-react";
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo } from "react";
 import ReactMarkdown from "react-markdown";
 import rehypeKatex from "rehype-katex";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
+import { CopyButton } from "../ui/CopyButton";
 
 hljs.registerLanguage("bash", bash);
 hljs.registerLanguage("sh", bash);
@@ -78,10 +78,6 @@ hljs.registerLanguage("html", xml);
 hljs.registerLanguage("yaml", yaml);
 hljs.registerLanguage("yml", yaml);
 
-/**
- * Normalizes LaTeX delimiters `\[ ... \]` and `\( ... \)` into `$$ ... $$` / `$ ... $`
- * outside fenced code blocks and inline code spans so KaTeX renders both forms cleanly.
- */
 function normalizeMathDelimiters(md: string): string {
   const parts = md.split(/(```[\s\S]*?```|````[\s\S]*?````|~~~[\s\S]*?~~~|`[^`\n]+`)/g);
   return parts
@@ -95,8 +91,6 @@ function normalizeMathDelimiters(md: string): string {
 }
 
 function CodeBlock({ language, code }: { language: string; code: string }) {
-  const [copied, setCopied] = useState(false);
-
   const highlighted = useMemo(() => {
     try {
       if (language && hljs.getLanguage(language)) {
@@ -111,28 +105,11 @@ function CodeBlock({ language, code }: { language: string; code: string }) {
     return null;
   }, [code, language]);
 
-  const handleCopy = () => {
-    void navigator.clipboard
-      .writeText(code)
-      .then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 1600);
-      })
-      .catch(() => {});
-  };
-
   return (
     <div className="my-2.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-code)] overflow-hidden">
       <div className="flex items-center justify-between px-3 py-1.5 border-b border-[var(--border-subtle)] bg-[var(--bg-elevated)]/60 text-[11px] text-[var(--text-muted)]">
         <span className="font-mono">{language || "code"}</span>
-        <button
-          type="button"
-          onClick={handleCopy}
-          className="inline-flex items-center gap-1 text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
-        >
-          {copied ? <Check className="w-3 h-3 text-[var(--success)]" /> : <Copy className="w-3 h-3" />}
-          <span>{copied ? "Copied" : "Copy"}</span>
-        </button>
+        <CopyButton text={code} label="Copy" showLabel />
       </div>
       <pre className="p-3 overflow-x-auto text-[12.5px] leading-relaxed m-0">
         {highlighted !== null ? (
@@ -180,12 +157,7 @@ export const MarkdownRenderer = memo(function MarkdownRenderer({ content, classN
           },
           a({ href, children, ...props }) {
             return (
-              <a
-                href={href}
-                target="_blank"
-                rel="noopener noreferrer"
-                {...props}
-              >
+              <a href={href} target="_blank" rel="noopener noreferrer" {...props}>
                 {children}
               </a>
             );

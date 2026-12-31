@@ -7,7 +7,7 @@ import {
   ProjectTrustStore,
 } from "@earendil-works/pi-coding-agent";
 import type { ProjectTrustInfo } from "../shared/contracts.js";
-export { isSafeRasterImageMimeType, SAFE_RASTER_IMAGE_MIMES } from "../shared/contracts.js";
+export { isSafeRasterImageMimeType, SAFE_RASTER_IMAGE_MIMES } from "../shared/content.js";
 
 export const LOOPBACK_HOST = "127.0.0.1";
 

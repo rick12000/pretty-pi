@@ -1,9 +1,6 @@
-import {
-  PanelLeft,
-  ShieldAlert,
-  ShieldCheck,
-} from "lucide-react";
+import { PanelLeft, ShieldAlert, ShieldCheck } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { extractTextFromRawContent, formatSessionTitle, isSessionActive } from "@shared/content";
 import type {
   ContextUsageInfo,
   DisplayContentBlock,
@@ -15,28 +12,28 @@ import type {
   ThinkingLevel,
 } from "@shared/contracts";
 import { api } from "./api";
-import { Composer, type SessionTokenTotals } from "./components/Composer";
-import { DirectoryPickerModal } from "./components/DirectoryPickerModal";
+import { Composer, type SessionTokenTotals } from "./components/composer/Composer";
 import {
-  ExtensionBlockingPanel,
   ExtensionWidgetsBar,
   NoticeStack,
   TodoListBar,
-} from "./components/ExtensionInterface";
-import { SettingsModal } from "./components/SettingsModal";
-import { Sidebar } from "./components/Sidebar";
-import { TranscriptView } from "./components/TranscriptView";
+} from "./components/extensions/ExtensionBars";
+import { ExtensionBlockingPanel } from "./components/extensions/ExtensionBlockingPanel";
+import { DirectoryPickerModal } from "./components/modals/DirectoryPickerModal";
+import { SettingsModal } from "./components/modals/SettingsModal";
+import { Sidebar } from "./components/sidebar/Sidebar";
+import { TranscriptView } from "./components/transcript/TranscriptView";
 import {
   evictSessionDetail,
   seedSessionDetail,
   useSessionSync,
-  useWorkspaceSync,
-} from "./hooks/useWorkspaceSync";
+} from "./hooks/useSessionSync";
+import { useGlobalShortcuts, useThemePreference } from "./hooks/useThemeAndShortcuts";
+import { useWorkspaceSync } from "./hooks/useWorkspaceSync";
+import { loadDraft, saveDraft } from "./lib/drafts";
 import { PetToggleButton } from "./pet/PetToggleButton";
 import { PetTrack } from "./pet/PetTrack";
 import { usePetEnabled } from "./pet/usePetPreferences";
-
-const DRAFT_STORAGE_PREFIX = "pretty-pi:draft:";
 
 function IncognitoIcon({ className = "w-[18px] h-[18px]" }: { className?: string }) {
   return (
@@ -59,21 +56,11 @@ function IncognitoIcon({ className = "w-[18px] h-[18px]" }: { className?: string
   );
 }
 
-function loadDraft(key: string): string {
-  try {
-    return localStorage.getItem(`${DRAFT_STORAGE_PREFIX}${key}`) ?? "";
-  } catch {
-    return "";
-  }
-}
-
-function saveDraft(key: string, value: string): void {
-  try {
-    if (!value) localStorage.removeItem(`${DRAFT_STORAGE_PREFIX}${key}`);
-    else localStorage.setItem(`${DRAFT_STORAGE_PREFIX}${key}`, value);
-  } catch {
-    // ignore storage quota errors
-  }
+function omitKey(prev: Record<string, string>, key: string): Record<string, string> {
+  if (!Object.prototype.hasOwnProperty.call(prev, key)) return prev;
+  const next = { ...prev };
+  delete next[key];
+  return next;
 }
 
 export function App() {
@@ -100,7 +87,6 @@ export function App() {
   const turnElementMapRef = useRef<Map<string, HTMLDivElement>>(new Map());
   const hasInitializedSelectionRef = useRef(false);
   const knownSessionIdsRef = useRef<Set<string>>(new Set());
-
   const activeEphemeralIdRef = useRef<string | null>(null);
 
   const sessionState = useSessionSync(activeSessionId, (newSessionId) => {
@@ -114,39 +100,32 @@ export function App() {
     void workspace.refreshSessions();
   });
 
-  // Apply theme preference to <html>
-  useEffect(() => {
-    const pref = workspace.settings?.theme ?? "dark";
-    const apply = () => {
-      const dark =
-        pref === "dark" ||
-        (pref === "system" && window.matchMedia("(prefers-color-scheme: dark)").matches);
-      document.documentElement.classList.toggle("dark", dark);
-      document.documentElement.classList.toggle("light", !dark);
-    };
-    apply();
-    if (pref === "system") {
-      const mq = window.matchMedia("(prefers-color-scheme: dark)");
-      mq.addEventListener("change", apply);
-      return () => mq.removeEventListener("change", apply);
-    }
-  }, [workspace.settings?.theme]);
+  useThemePreference(workspace.settings?.theme);
+
+  const shortcutHandlers = useMemo(
+    () => ({
+      onFocusSearch: () => {
+        setSidebarOpen(true);
+        setTimeout(() => searchInputRef.current?.focus(), 0);
+      },
+      onToggleSidebar: () => setSidebarOpen((v) => !v),
+      onToggleSettings: () => setSettingsOpen((v) => !v),
+    }),
+    [],
+  );
+  useGlobalShortcuts(shortcutHandlers);
 
   const activeSessionIsEphemeral = Boolean(
     activeSessionId && (activeSessionId === ephemeralSessionId || sessionState.ephemeral),
   );
   activeEphemeralIdRef.current = activeSessionIsEphemeral ? activeSessionId : null;
 
-  // Dispose an active anonymous session immediately on tab close / page unload
   useEffect(() => {
     const onBeforeUnload = () => {
       const id = activeEphemeralIdRef.current;
       if (!id) return;
       try {
-        void fetch(`/api/sessions/${encodeURIComponent(id)}`, {
-          method: "DELETE",
-          keepalive: true,
-        });
+        void fetch(`/api/sessions/${encodeURIComponent(id)}`, { method: "DELETE", keepalive: true });
       } catch {
         // ignore
       }
@@ -161,28 +140,24 @@ export function App() {
     activeEphemeralIdRef.current = null;
     setEphemeralSessionId(null);
     evictSessionDetail(id);
-    setDrafts((prev) => {
-      if (!Object.prototype.hasOwnProperty.call(prev, id)) return prev;
-      const next = { ...prev };
-      delete next[id];
-      return next;
-    });
+    setDrafts((prev) => omitKey(prev, id));
     void api.deleteSession(id).catch(() => {});
   }, []);
 
-  // Clear activeSessionId only if a persisted session that was previously present in
-  // workspace.sessions disappears (e.g. deleted externally). Ephemeral sessions never
-  // appear in workspace.sessions, so never auto-clear them here.
+  const resetDraftFlags = useCallback(() => {
+    setDraftNoWebAccess(true);
+    setDraftNoCommandGate(true);
+    setDrafts((prev) => omitKey(prev, "__ephemeral__"));
+  }, []);
+
   useEffect(() => {
     if (workspace.loading) return;
     const currentIds = new Set(workspace.sessions.map((s) => s.id));
-
     if (!hasInitializedSelectionRef.current) {
       hasInitializedSelectionRef.current = true;
       knownSessionIdsRef.current = currentIds;
       return;
     }
-
     if (
       activeSessionId &&
       activeSessionId !== activeEphemeralIdRef.current &&
@@ -193,26 +168,6 @@ export function App() {
     }
     knownSessionIdsRef.current = currentIds;
   }, [workspace.loading, workspace.sessions, activeSessionId]);
-
-  // Global keyboard shortcuts
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
-      if (mod && e.key.toLowerCase() === "k") {
-        e.preventDefault();
-        setSidebarOpen(true);
-        setTimeout(() => searchInputRef.current?.focus(), 0);
-      } else if (mod && e.key.toLowerCase() === "b") {
-        e.preventDefault();
-        setSidebarOpen((v) => !v);
-      } else if (mod && e.key === ",") {
-        e.preventDefault();
-        setSettingsOpen((v) => !v);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
 
   const draftKey = activeSessionId ?? (draftEphemeral ? "__ephemeral__" : "__new__");
   const isDraftPersistenceBlocked = activeSessionId ? activeSessionIsEphemeral : draftEphemeral;
@@ -225,60 +180,43 @@ export function App() {
   const setCurrentDraft = useCallback(
     (value: string) => {
       setDrafts((prev) => ({ ...prev, [draftKey]: value }));
-      if (!isDraftPersistenceBlocked) {
-        saveDraft(draftKey, value);
-      }
+      if (!isDraftPersistenceBlocked) saveDraft(draftKey, value);
     },
     [draftKey, isDraftPersistenceBlocked],
   );
 
-  // Draft-first New Conversation: if leaving an active anonymous session, terminate it
-  // immediately and wipe its state. If already in an empty draft, stay in it and keep focus.
   const handleStartNewConversation = useCallback(
     (cwd?: string) => {
       setUiError(null);
-      if (activeEphemeralIdRef.current) {
-        disposeCurrentEphemeralIfAny();
-      }
+      disposeCurrentEphemeralIfAny();
       setDraftEphemeral(false);
-      setDraftNoWebAccess(true);
-      setDraftNoCommandGate(true);
-      setDrafts((prev) => {
-        if (!Object.prototype.hasOwnProperty.call(prev, "__ephemeral__")) return prev;
-        const next = { ...prev };
-        delete next.__ephemeral__;
-        return next;
-      });
+      resetDraftFlags();
       setActiveSessionId(null);
       if (cwd) setNewSessionCwd(cwd);
       requestAnimationFrame(() => composerTextareaRef.current?.focus());
     },
-    [disposeCurrentEphemeralIfAny],
+    [disposeCurrentEphemeralIfAny, resetDraftFlags],
   );
 
   const handleToggleIncognito = useCallback(() => {
     setUiError(null);
     const inEphemeralMode = activeSessionId ? activeSessionIsEphemeral : draftEphemeral;
-    setDrafts((prev) => {
-      if (!Object.prototype.hasOwnProperty.call(prev, "__ephemeral__")) return prev;
-      const next = { ...prev };
-      delete next.__ephemeral__;
-      return next;
-    });
-    setDraftNoWebAccess(true);
-    setDraftNoCommandGate(true);
+    resetDraftFlags();
     if (inEphemeralMode) {
-      if (activeEphemeralIdRef.current) {
-        disposeCurrentEphemeralIfAny();
-      }
+      disposeCurrentEphemeralIfAny();
       setDraftEphemeral(false);
-      setActiveSessionId(null);
     } else {
       setDraftEphemeral(true);
-      setActiveSessionId(null);
     }
+    setActiveSessionId(null);
     requestAnimationFrame(() => composerTextareaRef.current?.focus());
-  }, [activeSessionId, activeSessionIsEphemeral, draftEphemeral, disposeCurrentEphemeralIfAny]);
+  }, [
+    activeSessionId,
+    activeSessionIsEphemeral,
+    draftEphemeral,
+    disposeCurrentEphemeralIfAny,
+    resetDraftFlags,
+  ]);
 
   const handleSelectSession = useCallback(
     (id: string) => {
@@ -287,95 +225,52 @@ export function App() {
         disposeCurrentEphemeralIfAny();
       }
       setDraftEphemeral(false);
-      setDraftNoWebAccess(true);
-      setDraftNoCommandGate(true);
-      setDrafts((prev) => {
-        if (!Object.prototype.hasOwnProperty.call(prev, "__ephemeral__")) return prev;
-        const next = { ...prev };
-        delete next.__ephemeral__;
-        return next;
-      });
+      resetDraftFlags();
       setActiveSessionId(id);
     },
-    [disposeCurrentEphemeralIfAny],
+    [disposeCurrentEphemeralIfAny, resetDraftFlags],
   );
 
-  const handleOpenDirectoryPicker = useCallback(() => setDirPickerOpen(true), []);
-  const handleOpenSettings = useCallback(() => setSettingsOpen(true), []);
-  const handleCollapseSidebar = useCallback(() => setSidebarOpen(false), []);
-
-  const handleRenameSession = useCallback(
-    async (id: string, name: string) => {
-      await api.patchSession(id, { name });
-      await workspace.refreshSessions();
-    },
-    [workspace.refreshSessions],
-  );
-
-  const handleArchiveSession = useCallback(
-    async (id: string, archived: boolean) => {
-      await api.patchSession(id, { archived });
-      await workspace.refreshSessions();
-    },
-    [workspace.refreshSessions],
-  );
-
-  const handleDeleteSession = useCallback(
-    async (id: string) => {
-      await api.deleteSession(id);
-      evictSessionDetail(id);
-      saveDraft(id, "");
-      setActiveSessionId((cur) => (cur === id ? null : cur));
-      await workspace.refreshSessions();
-    },
-    [workspace.refreshSessions],
-  );
+  const runAction = useCallback(async (action: () => Promise<void>) => {
+    setUiError(null);
+    try {
+      await action();
+    } catch (err) {
+      setUiError(err instanceof Error ? err.message : String(err));
+    }
+  }, []);
 
   const handleSend = useCallback(
     async (text: string, images: ImageAttachmentInput[], behavior: RunningSendBehavior) => {
       setUiError(null);
       setPetSendNonce((n) => n + 1);
-      const isCurrentlyRunning =
-        sessionState.runtime.state === "running" ||
-        sessionState.runtime.state === "awaiting_input" ||
-        sessionState.runtime.state === "compacting";
+      const isCurrentlyRunning = isSessionActive(sessionState.runtime);
       const trimmed = text.trim();
       const shouldShowOptimistic =
-        !isCurrentlyRunning &&
-        !trimmed.startsWith("/") &&
-        !trimmed.startsWith("!");
+        !isCurrentlyRunning && !trimmed.startsWith("/") && !trimmed.startsWith("!");
 
       let targetId = activeSessionId;
       let createdFresh = false;
       let optimisticId: string | null = null;
+
       if (!targetId) {
         const targetCwd = newSessionCwd || workspace.settings?.defaultCwd || "";
         const isEphemeral = draftEphemeral;
-        const isNoWebAccess =
-          Boolean(workspace.capabilities?.webAccessControl.available) && draftNoWebAccess;
-        const isNoCommandGate =
-          Boolean(workspace.capabilities?.commandGate.available) && draftNoCommandGate;
         const created = await api.createSession({
           cwd: targetCwd,
           ...(pendingModel ? { model: pendingModel } : {}),
           ...(pendingThinking ? { thinkingLevel: pendingThinking } : {}),
           ...(isEphemeral ? { ephemeral: true } : {}),
           ...(workspace.capabilities?.webAccessControl.available
-            ? { noWebAccess: isNoWebAccess }
+            ? { noWebAccess: draftNoWebAccess }
             : {}),
           ...(workspace.capabilities?.commandGate.available
-            ? { noCommandGate: isNoCommandGate }
+            ? { noCommandGate: draftNoCommandGate }
             : {}),
         });
         targetId = created.session.id;
         createdFresh = true;
 
-        const nowIso = new Date().toISOString();
-        const singleLineTitle = isEphemeral
-          ? "Anonymous Chat"
-          : (trimmed || "New conversation").replace(/\s+/g, " ");
-        const optimisticTitle =
-          singleLineTitle.length > 72 ? `${singleLineTitle.slice(0, 71)}…` : singleLineTitle;
         const optimisticRuntime = {
           state: "running" as const,
           startedAt: Date.now(),
@@ -384,9 +279,11 @@ export function App() {
         };
         const optimisticSummary: SessionSummary = {
           ...created.session,
-          title: optimisticTitle,
+          title: isEphemeral
+            ? "Anonymous Chat"
+            : formatSessionTitle(trimmed, "New conversation"),
           firstMessage: isEphemeral ? "(anonymous)" : trimmed || "(image attachment)",
-          modified: nowIso,
+          modified: new Date().toISOString(),
           messageCount: shouldShowOptimistic ? 1 : 0,
           ...(isEphemeral ? { ephemeral: true } : {}),
           runtime: optimisticRuntime,
@@ -400,12 +297,7 @@ export function App() {
             content.push({ type: "image", data: img.data, mimeType: img.mimeType });
           }
           optimisticId = `optimistic-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
-          seededMessages.push({
-            id: optimisticId,
-            role: "user",
-            timestamp: Date.now(),
-            content,
-          });
+          seededMessages.push({ id: optimisticId, role: "user", timestamp: Date.now(), content });
         }
 
         const seededDetail: SessionDetailResponse = {
@@ -421,8 +313,6 @@ export function App() {
           },
         };
 
-        // Persisted chats appear immediately in sidebar & LRU cache.
-        // Anonymous chats MUST stay out of both sidebar and client cache.
         if (isEphemeral) {
           activeEphemeralIdRef.current = targetId;
           setEphemeralSessionId(targetId);
@@ -456,8 +346,7 @@ export function App() {
         } else if (optimisticId) {
           sessionState.removeOptimisticUserMessage(optimisticId);
         }
-        const msg = err instanceof Error ? err.message : String(err);
-        setUiError(msg);
+        setUiError(err instanceof Error ? err.message : String(err));
         throw err;
       }
     },
@@ -478,120 +367,58 @@ export function App() {
     ],
   );
 
-  const handleEditMessage = useCallback(
-    async (msg: DisplayMessage) => {
-      if (!activeSessionId) return;
-      setUiError(null);
-      try {
-        const res = await api.navigateTree(activeSessionId, msg.id);
-        if (!res.cancelled) {
-          const text =
-            res.editorText ??
-            msg.content
-              .filter((b): b is { type: "text"; text: string } => b.type === "text")
-              .map((b) => b.text)
-              .join("\n\n");
-          setCurrentDraft(text);
-          await sessionState.reloadTranscript(res.detail.leafId);
-        }
-      } catch (err) {
-        setUiError(err instanceof Error ? err.message : String(err));
+  const openForkedSession = useCallback(
+    (res: { sessionId: string; restoredPromptText?: string; detail: SessionDetailResponse }) => {
+      if (res.restoredPromptText) {
+        setDrafts((prev) => ({ ...prev, [res.sessionId]: res.restoredPromptText! }));
+        saveDraft(res.sessionId, res.restoredPromptText);
       }
-    },
-    [activeSessionId, setCurrentDraft, sessionState],
-  );
-
-  const handleForkFromMessage = useCallback(
-    async (msg: DisplayMessage) => {
-      if (!activeSessionId) return;
-      setUiError(null);
-      try {
-        const res = await api.forkSession(activeSessionId, { beforeEntryId: msg.id });
-        if (res.restoredPromptText) {
-          setDrafts((prev) => ({ ...prev, [res.sessionId]: res.restoredPromptText! }));
-          saveDraft(res.sessionId, res.restoredPromptText);
-        }
-        seedSessionDetail(res.sessionId, res.detail);
-        workspace.upsertSession(res.detail.session);
-        setActiveSessionId(res.sessionId);
-        void workspace.refreshSessions();
-      } catch (err) {
-        setUiError(err instanceof Error ? err.message : String(err));
-      }
-    },
-    [activeSessionId, workspace],
-  );
-
-  const handleForkAtResponse = useCallback(
-    async (msg: DisplayMessage) => {
-      if (!activeSessionId) return;
-      setUiError(null);
-      try {
-        const res = await api.forkSession(activeSessionId, { atEntryId: msg.id });
-        seedSessionDetail(res.sessionId, res.detail);
-        workspace.upsertSession(res.detail.session);
-        setActiveSessionId(res.sessionId);
-        void workspace.refreshSessions();
-      } catch (err) {
-        setUiError(err instanceof Error ? err.message : String(err));
-      }
-    },
-    [activeSessionId, workspace],
-  );
-
-  const handleForkCurrentSession = useCallback(
-    async (sessionId: string) => {
-      setUiError(null);
-      try {
-        const res = await api.forkSession(sessionId, {});
-        seedSessionDetail(res.sessionId, res.detail);
-        workspace.upsertSession(res.detail.session);
-        setActiveSessionId(res.sessionId);
-        void workspace.refreshSessions();
-      } catch (err) {
-        setUiError(err instanceof Error ? err.message : String(err));
-      }
+      seedSessionDetail(res.sessionId, res.detail);
+      workspace.upsertSession(res.detail.session);
+      setActiveSessionId(res.sessionId);
+      void workspace.refreshSessions();
     },
     [workspace],
   );
 
-  const handleSwitchBranch = useCallback(
-    async (targetLeafId: string) => {
-      if (!activeSessionId) return;
-      try {
-        await api.navigateTree(activeSessionId, targetLeafId);
-        await sessionState.reloadTranscript(targetLeafId);
-      } catch (err) {
-        setUiError(err instanceof Error ? err.message : String(err));
-      }
-    },
-    [activeSessionId, sessionState],
+  const handleEditMessage = useCallback(
+    (msg: DisplayMessage) =>
+      void runAction(async () => {
+        if (!activeSessionId) return;
+        const res = await api.navigateTree(activeSessionId, msg.id);
+        if (!res.cancelled) {
+          setCurrentDraft(res.editorText ?? extractTextFromRawContent(msg.content));
+          await sessionState.reloadTranscript(res.detail.leafId);
+        }
+      }),
+    [activeSessionId, runAction, setCurrentDraft, sessionState],
   );
 
-  const isRunning =
-    sessionState.runtime.state === "running" ||
-    sessionState.runtime.state === "awaiting_input" ||
-    sessionState.runtime.state === "compacting";
+  const handleCustomResize = useCallback(
+    (id: string, columns: number, rows: number) => {
+      if (!activeSessionId) return;
+      void api.resizeExtensionUi(activeSessionId, { id, columns, rows }).catch(() => {});
+    },
+    [activeSessionId],
+  );
 
+  const isRunning = isSessionActive(sessionState.runtime);
+  const isEphemeralView = activeSessionId ? activeSessionIsEphemeral : draftEphemeral;
   const newConversationWorkspace = newSessionCwd || workspace.settings?.defaultCwd || "";
-
-  // Strictly separate active-session model from draft new-conversation model so
-  // leaving a past conversation never shadows model picks in a new conversation.
   const effectiveModel = activeSessionId
     ? (sessionState.model ?? workspace.defaultModel)
     : (pendingModel ?? workspace.defaultModel);
 
-  // Cumulative session token totals (input, output, cache, total) for the Context hover popover
   const sessionTokens = useMemo<SessionTokenTotals>(() => {
     let input = 0;
     let output = 0;
     let cacheRead = 0;
     let cacheWrite = 0;
     let total = 0;
-    const seenIds = new Set<string>();
+    const seen = new Set<string>();
     const addMsg = (m: DisplayMessage) => {
-      if (m.role !== "assistant" || !m.usage || seenIds.has(m.id)) return;
-      seenIds.add(m.id);
+      if (m.role !== "assistant" || !m.usage || seen.has(m.id)) return;
+      seen.add(m.id);
       input += m.usage.input || 0;
       output += m.usage.output || 0;
       cacheRead += m.usage.cacheRead || 0;
@@ -608,7 +435,6 @@ export function App() {
     return { input, output, cacheRead, cacheWrite, total };
   }, [sessionState.messages, sessionState.streamingMessage]);
 
-  // Fallback context usage for idle historical sessions before SSE boots LiveSession
   const effectiveContextUsage = useMemo<ContextUsageInfo | null>(() => {
     if (sessionState.contextUsage) return sessionState.contextUsage;
     if (!activeSessionId) return null;
@@ -635,25 +461,6 @@ export function App() {
     return null;
   }, [sessionState.contextUsage, sessionState.messages, activeSessionId, workspace.models, effectiveModel]);
 
-  const handleCustomResize = useCallback(
-    (id: string, columns: number, rows: number) => {
-      if (!activeSessionId) return;
-      void api.resizeExtensionUi(activeSessionId, { id, columns, rows }).catch(() => {});
-    },
-    [activeSessionId],
-  );
-
-  const handleToggleTrust = useCallback(async () => {
-    if (!sessionState.projectTrust) return;
-    setUiError(null);
-    try {
-      await api.setProjectTrust(sessionState.projectTrust.cwd, true);
-      await sessionState.reloadTranscript();
-    } catch (err) {
-      setUiError(err instanceof Error ? err.message : String(err));
-    }
-  }, [sessionState]);
-
   const petFooterAction = useMemo(
     () => <PetToggleButton enabled={petEnabled} onToggle={togglePet} />,
     [petEnabled, togglePet],
@@ -661,7 +468,6 @@ export function App() {
 
   return (
     <div className="h-full w-full flex bg-[var(--bg-canvas)] text-[var(--text-primary)] overflow-hidden">
-      {/* Left Sidebar (memoized so typing & 33ms streaming never re-render it) */}
       {sidebarOpen && (
         <Sidebar
           sessions={workspace.sessions}
@@ -670,18 +476,31 @@ export function App() {
           searchInputRef={searchInputRef}
           onSelectSession={handleSelectSession}
           onNewSession={handleStartNewConversation}
-          onOpenDirectoryPicker={handleOpenDirectoryPicker}
-          onRenameSession={handleRenameSession}
-          onArchiveSession={handleArchiveSession}
-          onForkSession={handleForkCurrentSession}
-          onDeleteSession={handleDeleteSession}
-          onOpenSettings={handleOpenSettings}
-          onCollapseSidebar={handleCollapseSidebar}
+          onOpenDirectoryPicker={() => setDirPickerOpen(true)}
+          onRenameSession={async (id, name) => {
+            await api.patchSession(id, { name });
+            await workspace.refreshSessions();
+          }}
+          onArchiveSession={async (id, archived) => {
+            await api.patchSession(id, { archived });
+            await workspace.refreshSessions();
+          }}
+          onForkSession={(id) =>
+            runAction(async () => openForkedSession(await api.forkSession(id, {})))
+          }
+          onDeleteSession={async (id) => {
+            await api.deleteSession(id);
+            evictSessionDetail(id);
+            saveDraft(id, "");
+            setActiveSessionId((cur) => (cur === id ? null : cur));
+            await workspace.refreshSessions();
+          }}
+          onOpenSettings={() => setSettingsOpen(true)}
+          onCollapseSidebar={() => setSidebarOpen(false)}
           footerAction={petFooterAction}
         />
       )}
 
-      {/* Main Conversation Workspace (no top bar for maximum vertical space) */}
       <main className="relative flex-1 min-w-0 h-full flex flex-col">
         {!sidebarOpen && (
           <button
@@ -694,51 +513,46 @@ export function App() {
           </button>
         )}
 
-        {/* Top-right Incognito / Ephemeral Chat Trigger */}
-        {(() => {
-          const isEphemeralView = activeSessionId ? activeSessionIsEphemeral : draftEphemeral;
-          return (
+        <button
+          type="button"
+          onClick={handleToggleIncognito}
+          aria-pressed={isEphemeralView}
+          aria-label={isEphemeralView ? "Exit ephemeral chat" : "Start ephemeral chat"}
+          className={`absolute top-3 right-3 z-30 p-1.5 rounded-lg border transition-colors ${
+            isEphemeralView
+              ? "bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+              : "bg-transparent border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+          }`}
+        >
+          <IncognitoIcon className="w-[18px] h-[18px]" />
+        </button>
+
+        {sessionState.projectTrust?.requiresTrust && !sessionState.projectTrust.trusted && (
+          <div className="px-6 py-2 bg-[var(--steer-soft)] border-b border-[var(--steer)]/30 flex items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 text-[var(--text-primary)] min-w-0">
+              <ShieldAlert className="w-4 h-4 text-[var(--steer)] shrink-0" />
+              <span className="truncate">
+                Project-local extensions/settings in{" "}
+                <code className="font-mono">{sessionState.projectTrust.cwd}</code> are disabled
+                until trusted.
+              </span>
+            </div>
             <button
               type="button"
-              onClick={handleToggleIncognito}
-              aria-pressed={isEphemeralView}
-              aria-label={isEphemeralView ? "Exit ephemeral chat" : "Start ephemeral chat"}
-              className={`absolute top-3 right-3 z-30 p-1.5 rounded-lg border transition-colors ${
-                isEphemeralView
-                  ? "bg-[var(--bg-elevated)] border-[var(--border-strong)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-                  : "bg-transparent border-transparent text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
-              }`}
+              onClick={() =>
+                void runAction(async () => {
+                  await api.setProjectTrust(sessionState.projectTrust!.cwd, true);
+                  await sessionState.reloadTranscript();
+                })
+              }
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--steer)] text-white font-medium hover:opacity-90 shrink-0"
             >
-              <IncognitoIcon className="w-[18px] h-[18px]" />
+              <ShieldCheck className="w-3.5 h-3.5" />
+              <span>Trust folder</span>
             </button>
-          );
-        })()}
+          </div>
+        )}
 
-        {/* Project Trust Banner (when workspace has untrusted .pi/ resources) */}
-        {sessionState.projectTrust &&
-          sessionState.projectTrust.requiresTrust &&
-          !sessionState.projectTrust.trusted && (
-            <div className="px-6 py-2 bg-[var(--steer-soft)] border-b border-[var(--steer)]/30 flex items-center justify-between gap-3 text-xs">
-              <div className="flex items-center gap-2 text-[var(--text-primary)] min-w-0">
-                <ShieldAlert className="w-4 h-4 text-[var(--steer)] shrink-0" />
-                <span className="truncate">
-                  Project-local extensions/settings in{" "}
-                  <code className="font-mono">{sessionState.projectTrust.cwd}</code> are disabled
-                  until trusted.
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => void handleToggleTrust()}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-[var(--steer)] text-white font-medium hover:opacity-90 shrink-0"
-              >
-                <ShieldCheck className="w-3.5 h-3.5" />
-                <span>Trust folder</span>
-              </button>
-            </div>
-          )}
-
-        {/* Transient API Error Banner */}
         {(uiError || sessionState.error) && (
           <div className="px-6 py-2 bg-[var(--danger-soft)] border-b border-[var(--danger)]/35 flex items-center justify-between gap-3 text-xs text-[var(--danger)]">
             <span className="truncate">{uiError || sessionState.error}</span>
@@ -755,11 +569,10 @@ export function App() {
           </div>
         )}
 
-        {/* Transcript (with floating round indicators to the left of the scrollbar) */}
         <div className="flex-1 min-h-0 flex">
           <TranscriptView
             sessionId={activeSessionId}
-            ephemeral={activeSessionId ? activeSessionIsEphemeral : draftEphemeral}
+            ephemeral={isEphemeralView}
             messages={sessionState.messages}
             streamingMessage={sessionState.streamingMessage}
             activeTools={sessionState.activeTools}
@@ -769,49 +582,51 @@ export function App() {
             extensionHeader={sessionState.extensionHeader}
             scrollContainerRef={scrollContainerRef}
             turnElementMapRef={turnElementMapRef}
-            onEditMessage={(m) => void handleEditMessage(m)}
-            onForkFromMessage={(m) => void handleForkFromMessage(m)}
-            onForkAtResponse={(m) => void handleForkAtResponse(m)}
-            onSwitchBranch={(leaf) => void handleSwitchBranch(leaf)}
+            onEditMessage={handleEditMessage}
+            onForkFromMessage={(m) =>
+              void runAction(async () => {
+                if (!activeSessionId) return;
+                openForkedSession(await api.forkSession(activeSessionId, { beforeEntryId: m.id }));
+              })
+            }
+            onForkAtResponse={(m) =>
+              void runAction(async () => {
+                if (!activeSessionId) return;
+                openForkedSession(await api.forkSession(activeSessionId, { atEntryId: m.id }));
+              })
+            }
+            onSwitchBranch={(leaf) =>
+              void runAction(async () => {
+                if (!activeSessionId) return;
+                await api.navigateTree(activeSessionId, leaf);
+                await sessionState.reloadTranscript(leaf);
+              })
+            }
           />
         </div>
 
-        {/* Bottom Composer Dock + Extension UI Surfaces (clean, divider-free transition from transcript) */}
         <div className="shrink-0 px-8 sm:px-12 pt-1.5 pb-4 bg-[var(--bg-canvas)]">
           <div className="w-full max-w-[768px] mx-auto">
             {sessionState.pendingUiRequest && activeSessionId && (
               <ExtensionBlockingPanel
                 request={sessionState.pendingUiRequest}
-                onRespond={async (response) => {
-                  try {
+                onRespond={(response) =>
+                  runAction(async () => {
                     await api.answerExtensionUi(activeSessionId, response);
-                  } catch (err) {
-                    setUiError(err instanceof Error ? err.message : String(err));
-                  }
-                }}
-                onCustomInput={async (id, inputs) => {
-                  try {
+                  })
+                }
+                onCustomInput={(id, inputs) =>
+                  runAction(async () => {
                     await api.sendCustomUiInput(activeSessionId, id, inputs);
-                  } catch (err) {
-                    setUiError(err instanceof Error ? err.message : String(err));
-                  }
-                }}
+                  })
+                }
                 onCustomResize={handleCustomResize}
               />
             )}
 
             <TodoListBar todos={sessionState.todos} />
-
-            <ExtensionWidgetsBar
-              widgets={sessionState.extensionWidgets}
-              placement="aboveEditor"
-            />
-
-            <PetTrack
-              enabled={petEnabled}
-              isRunning={isRunning}
-              sendNonce={petSendNonce}
-            />
+            <ExtensionWidgetsBar widgets={sessionState.extensionWidgets} placement="aboveEditor" />
+            <PetTrack enabled={petEnabled} isRunning={isRunning} sendNonce={petSendNonce} />
 
             <Composer
               sessionId={activeSessionId}
@@ -850,88 +665,67 @@ export function App() {
               }}
               externalTextareaRef={composerTextareaRef}
               onSend={handleSend}
-              onStop={async () => {
-                if (!activeSessionId) return;
-                try {
-                  await api.stopSession(activeSessionId);
-                } catch (err) {
-                  setUiError(err instanceof Error ? err.message : String(err));
-                }
-              }}
-              onRemoveQueued={async (queueId) => {
-                if (!activeSessionId) return;
-                try {
-                  await api.removeQueuedPrompt(activeSessionId, queueId);
-                } catch (err) {
-                  setUiError(err instanceof Error ? err.message : String(err));
-                }
-              }}
-              onSelectModel={async (provider, id) => {
-                setUiError(null);
-                if (activeSessionId) {
-                  try {
+              onStop={() =>
+                runAction(async () => {
+                  if (activeSessionId) await api.stopSession(activeSessionId);
+                })
+              }
+              onRemoveQueued={(queueId) =>
+                runAction(async () => {
+                  if (activeSessionId) await api.removeQueuedPrompt(activeSessionId, queueId);
+                })
+              }
+              onSelectModel={(provider, id) =>
+                runAction(async () => {
+                  if (activeSessionId) {
                     const res = await api.setModel(activeSessionId, provider, id);
                     sessionState.applyModelState({
                       model: res.model,
                       thinkingLevel: res.thinkingLevel,
                     });
-                  } catch (err) {
-                    setUiError(err instanceof Error ? err.message : String(err));
-                  }
-                } else {
-                  setPendingModel({ provider, id });
-                  const info = workspace.models.find(
-                    (m) => m.provider === provider && m.id === id,
-                  );
-                  if (info) {
-                    const supported = info.supportedThinkingLevels;
-                    if (info.defaultThinking && supported.includes(info.defaultThinking)) {
-                      setPendingThinking(info.defaultThinking);
-                    } else if (pendingThinking && !supported.includes(pendingThinking)) {
-                      setPendingThinking(supported[supported.length - 1] ?? "off");
+                  } else {
+                    setPendingModel({ provider, id });
+                    const info = workspace.models.find(
+                      (m) => m.provider === provider && m.id === id,
+                    );
+                    if (info) {
+                      const supported = info.supportedThinkingLevels;
+                      if (info.defaultThinking && supported.includes(info.defaultThinking)) {
+                        setPendingThinking(info.defaultThinking);
+                      } else if (pendingThinking && !supported.includes(pendingThinking)) {
+                        setPendingThinking(supported[supported.length - 1] ?? "off");
+                      }
                     }
                   }
-                }
-              }}
-              onSelectThinking={async (level: ThinkingLevel) => {
-                setUiError(null);
-                if (activeSessionId) {
-                  try {
+                })
+              }
+              onSelectThinking={(level) =>
+                runAction(async () => {
+                  if (activeSessionId) {
                     const res = await api.setThinkingLevel(activeSessionId, level);
                     sessionState.applyModelState({ thinkingLevel: res.thinkingLevel });
-                  } catch (err) {
-                    setUiError(err instanceof Error ? err.message : String(err));
+                  } else {
+                    setPendingThinking(level);
                   }
-                } else {
-                  setPendingThinking(level);
-                }
-              }}
-              onCompact={async () => {
-                if (!activeSessionId) return;
-                try {
-                  await api.compactSession(activeSessionId);
-                } catch (err) {
-                  setUiError(err instanceof Error ? err.message : String(err));
-                }
-              }}
+                })
+              }
+              onCompact={() =>
+                runAction(async () => {
+                  if (activeSessionId) await api.compactSession(activeSessionId);
+                })
+              }
             />
 
-            <ExtensionWidgetsBar
-              widgets={sessionState.extensionWidgets}
-              placement="belowEditor"
-            />
+            <ExtensionWidgetsBar widgets={sessionState.extensionWidgets} placement="belowEditor" />
           </div>
         </div>
       </main>
 
-      {/* Modals & Toasts */}
       <SettingsModal
         open={settingsOpen}
         settings={workspace.settings}
         onUpdateSettings={workspace.updateSettings}
-        onTrustChanged={() => {
-          void sessionState.reloadTranscript();
-        }}
+        onTrustChanged={() => void sessionState.reloadTranscript()}
         onClose={() => setSettingsOpen(false)}
       />
 
@@ -946,10 +740,7 @@ export function App() {
         onClose={() => setDirPickerOpen(false)}
       />
 
-      <NoticeStack
-        notices={sessionState.notices}
-        onDismiss={sessionState.dismissNotice}
-      />
+      <NoticeStack notices={sessionState.notices} onDismiss={sessionState.dismissNotice} />
     </div>
   );
 }

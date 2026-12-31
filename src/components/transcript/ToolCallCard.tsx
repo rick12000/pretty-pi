@@ -11,9 +11,9 @@ import {
   Wrench,
 } from "lucide-react";
 import { memo, useEffect, useMemo, useState } from "react";
+import { extractTextFromRawContent, safeDataImageUrl } from "@shared/content";
 import type { ActiveToolExecution, DisplayMessage } from "@shared/contracts";
-import { extractTextFromRawContent, isSafeRasterImageMimeType } from "@shared/contracts";
-import { AnsiView } from "./AnsiView";
+import { AnsiView } from "../markdown/AnsiView";
 
 interface Props {
   toolCallId: string;
@@ -53,12 +53,8 @@ function ToolIcon({ name }: { name: string }) {
   if (lower === "bash" || lower === "powershell" || lower.includes("shell")) {
     return <Terminal className="w-3.5 h-3.5" />;
   }
-  if (lower === "edit" || lower === "write") {
-    return <FileEdit className="w-3.5 h-3.5" />;
-  }
-  if (lower === "read" || lower === "read_pdf") {
-    return <FileCode2 className="w-3.5 h-3.5" />;
-  }
+  if (lower === "edit" || lower === "write") return <FileEdit className="w-3.5 h-3.5" />;
+  if (lower === "read" || lower === "read_pdf") return <FileCode2 className="w-3.5 h-3.5" />;
   if (lower === "grep" || lower === "find" || lower === "ls") {
     return <FolderSearch className="w-3.5 h-3.5" />;
   }
@@ -78,11 +74,7 @@ function DiffLines({ diff }: { diff: string }) {
             key={i}
             className="px-2.5 whitespace-pre"
             style={{
-              background: isAdd
-                ? "var(--diff-add-bg)"
-                : isDel
-                  ? "var(--diff-del-bg)"
-                  : undefined,
+              background: isAdd ? "var(--diff-add-bg)" : isDel ? "var(--diff-del-bg)" : undefined,
               color: isAdd
                 ? "var(--diff-add-text)"
                 : isDel
@@ -114,7 +106,6 @@ export const ToolCallCard = memo(function ToolCallCard({
   active,
   sessionRunning = false,
 }: Props) {
-  // Tool calls and results are collapsed by default and expandable
   const [expanded, setExpanded] = useState(false);
   const [elapsedMs, setElapsedMs] = useState(() =>
     active ? Math.max(0, Date.now() - active.startedAt) : 0,
@@ -130,21 +121,20 @@ export const ToolCallCard = memo(function ToolCallCard({
   }, [active]);
 
   const summary = useMemo(() => summarizeInput(toolName, input), [toolName, input]);
-
-  const resultText = useMemo(() => {
-    if (!result) return active?.partialOutput || "";
-    return extractTextFromRawContent(result.content);
-  }, [result, active?.partialOutput]);
-
-  const resultImages = useMemo(() => {
-    if (!result) return [];
-    return result.content.filter(
-      (b): b is { type: "image"; data?: string; mimeType: string; url?: string } =>
-        b.type === "image",
-    );
-  }, [result]);
-
-  // Render diff already returned by the tool (e.g. Pi's edit tool details.diff)
+  const resultText = useMemo(
+    () => (result ? extractTextFromRawContent(result.content) : active?.partialOutput || ""),
+    [result, active?.partialOutput],
+  );
+  const resultImages = useMemo(
+    () =>
+      result
+        ? result.content.filter(
+            (b): b is { type: "image"; data?: string; mimeType: string; url?: string } =>
+              b.type === "image",
+          )
+        : [],
+    [result],
+  );
   const diffText = useMemo(() => {
     const rawDiff = result?.details?.diff;
     if (typeof rawDiff === "string" && rawDiff.trim()) return rawDiff;
@@ -201,7 +191,6 @@ export const ToolCallCard = memo(function ToolCallCard({
 
       {expanded && (
         <div className="border-t border-[var(--border-subtle)] bg-[var(--bg-code)] text-xs">
-          {/* Arguments */}
           {(Object.keys(input).length > 0 || (rawInput && rawInput.length > 0)) && (
             <div className="px-3 py-2 border-b border-[var(--border-subtle)]">
               <div className="text-[10px] uppercase tracking-wider text-[var(--text-muted)] mb-1">
@@ -213,7 +202,6 @@ export const ToolCallCard = memo(function ToolCallCard({
             </div>
           )}
 
-          {/* Diff or Output */}
           {(diffText || resultText || resultImages.length > 0) && (
             <div className="py-2">
               <div className="px-3 text-[10px] uppercase tracking-wider text-[var(--text-muted)] mb-1 flex items-center justify-between">
@@ -237,12 +225,7 @@ export const ToolCallCard = memo(function ToolCallCard({
               {resultImages.length > 0 && (
                 <div className="px-3 pt-2 flex flex-wrap gap-2">
                   {resultImages.map((img, i) => {
-                    const src =
-                      img.url && /^\/|^blob:|^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(img.url)
-                        ? img.url
-                        : img.data && isSafeRasterImageMimeType(img.mimeType)
-                          ? `data:${img.mimeType};base64,${img.data}`
-                          : "";
+                    const src = safeDataImageUrl(img);
                     if (!src) return null;
                     return (
                       <img

@@ -1,19 +1,11 @@
 import { memo, useCallback, useEffect, useState } from "react";
+import { formatClock } from "../../lib/format";
 import type { TurnAnchor } from "./TranscriptView";
 
 interface Props {
   turns: readonly TurnAnchor[];
   scrollContainerRef: React.RefObject<HTMLDivElement | null>;
   turnElementMapRef: React.MutableRefObject<Map<string, HTMLDivElement>>;
-}
-
-function formatClock(ts: number): string {
-  if (!ts) return "";
-  try {
-    return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  } catch {
-    return "";
-  }
 }
 
 export const ConversationNavigator = memo(function ConversationNavigator({
@@ -35,20 +27,12 @@ export const ConversationNavigator = memo(function ConversationNavigator({
     for (let i = 0; i < turns.length; i++) {
       const el = turnElementMapRef.current.get(turns[i].messageId);
       if (!el) continue;
-      const rect = el.getBoundingClientRect();
-      if (rect.top <= anchorY) {
-        bestIndex = i;
-      } else {
-        break;
-      }
+      if (el.getBoundingClientRect().top <= anchorY) bestIndex = i;
+      else break;
     }
 
-    // If scrolled all the way to the bottom, highlight the latest turn
     const remaining = container.scrollHeight - container.scrollTop - container.clientHeight;
-    if (remaining < 32 && turns.length > 0) {
-      bestIndex = turns.length - 1;
-    }
-
+    if (remaining < 32 && turns.length > 0) bestIndex = turns.length - 1;
     setActiveIndex(bestIndex);
   }, [turns, scrollContainerRef, turnElementMapRef]);
 
@@ -83,7 +67,6 @@ export const ConversationNavigator = memo(function ConversationNavigator({
   };
 
   if (turns.length === 0) return null;
-
   const hoveredTurn = hoveredIndex !== null ? turns[hoveredIndex] : null;
 
   return (
@@ -124,7 +107,6 @@ export const ConversationNavigator = memo(function ConversationNavigator({
         })}
       </div>
 
-      {/* Hover preview popover */}
       {hoveredTurn && (
         <div
           className="pointer-events-none absolute right-9 top-1/2 -translate-y-1/2 z-30 w-64 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] p-3"
